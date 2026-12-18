@@ -1,5 +1,5 @@
 export type Account = { id: number; name: string };
-export type Circle = { id: number; name: string; invite: string };
+export type Circle = { id: number; name: string; invitePath: string };
 export type PlaceDraft = { name: string; address: string; comment: string };
 export type Place = PlaceDraft & { id: number; category: string; author: string; x: number; y: number };
 
@@ -37,6 +37,7 @@ export const api = {
   logout: () => request<void>('logout', {}),
   circles: () => request<Circle[]>('circles'),
   createCircle: (name: string) => request<Circle>('circles', { name }),
+  invitation: (token: string) => request<{ name: string }>('invitations/' + encodeURIComponent(token)),
   join: (token: string) => request<Circle>('join', { token }),
   places: (id: number) => request<Place[]>(`circles/${id}/places`),
   createPlace: (id: number, fields: PlaceDraft, key: string) =>
