@@ -14,16 +14,33 @@ services:
       retries: 10
       start_period: 10s
 
-  app:
-    build: .
+  migrate:
+    image: postgres:17-alpine
     depends_on:
       db:
         condition: service_healthy
     environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-kuda}
+      PGDATABASE: ${POSTGRES_DB:-kuda}
+    volumes:
+      - ./db:/schema:ro
+    command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/schema/001_schema.sql", "-f", "/schema/002_accounts.sql"]
+
+  app:
+    build: .
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
       PORT: 3000
       DATABASE_URL: postgres://${POSTGRES_USER:-kuda}@db:5432/${POSTGRES_DB:-kuda}?sslmode=disable
+  frontend:
+    build: ./frontend
+    depends_on:
+      - app
     ports:
-      - "127.0.0.1:${APP_PORT:-3000}:3000"
+      - "127.0.0.1:${APP_PORT:-3000}:80"
 
 volumes:
   postgres_data:

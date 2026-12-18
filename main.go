@@ -20,11 +20,9 @@ func main() {
 	defer db.Close()
 
 	mux := http.NewServeMux()
-	serveDemo := func(w http.ResponseWriter, r *http.Request) {
-		http.ServeFile(w, r, "index.html")
-	}
-	mux.HandleFunc("GET /{$}", serveDemo)
-	mux.HandleFunc("GET /index.html", serveDemo)
+	registerAccounts(mux, db)
+	registerCircles(mux, db)
+	registerPlaces(mux, db)
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
@@ -42,6 +40,6 @@ func main() {
 	if port == "" {
 		port = "3000"
 	}
-	server := &http.Server{Addr: ":" + port, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Addr: ":" + port, Handler: http.NewCrossOriginProtection().Handler(mux), ReadHeaderTimeout: 5 * time.Second}
 	log.Fatal(server.ListenAndServe())
 }
