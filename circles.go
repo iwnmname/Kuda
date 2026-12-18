@@ -20,6 +20,7 @@ func (c *circle) scan(row interface{ Scan(...any) error }) error {
 	if err := row.Scan(&c.ID, &c.Name, &c.Invite); err != nil {
 		return err
 	}
+
 	c.InvitePath = "/#invite=" + c.Invite
 	return nil
 }
