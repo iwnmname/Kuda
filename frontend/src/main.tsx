@@ -1,15 +1,19 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { api, APIError, errorMessage, type Account, type Circle } from './api';
 import { BrandMark } from './graphics';
 import { CirclePage } from './places';
 import './styles.css';
 
-const invitation = new URLSearchParams(location.hash.slice(1)).get('invite');
 const circleID = new URLSearchParams(location.search).get('circle');
 const circleURL = (circle: Circle) => '/?circle=' + circle.id;
+const inviteToken = () => new URLSearchParams(location.hash.slice(1)).get('invite');
+function watchInvitation(notify: () => void) {
+  window.addEventListener('hashchange', notify);
+  return () => window.removeEventListener('hashchange', notify);
+}
 
-function Auth() {
+function Auth({ invitation }: { invitation: string | null }) {
   const [signup, setSignup] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -45,9 +49,21 @@ function Auth() {
   </section>;
 }
 
-function Dashboard({ circles }: { circles: Circle[] }) {
+function Dashboard({ circles, invitation }: { circles: Circle[]; invitation: string | null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [inviteName, setInviteName] = useState('');
+  const [inviteError, setInviteError] = useState('');
+
+  function loadInvitation() {
+    if (!invitation) return;
+    setInviteError('');
+    api.invitation(invitation).then(result => setInviteName(result.name)).catch(failure => {
+      setInviteError(errorMessage(failure));
+    });
+  }
+
+  useEffect(loadInvitation, []);
 
   async function open(action: () => Promise<Circle>) {
     setBusy(true);
@@ -64,8 +80,14 @@ function Dashboard({ circles }: { circles: Circle[] }) {
     <h1>Мои круги</h1>
     {(error || circleID) && <p className="notice" role="alert">{error || 'Этот круг недоступен. Попросите у друга ссылку-приглашение.'}</p>}
     {invitation && <div>
-      <p>Вас пригласили в круг. После вступления вы увидите его рекомендации.</p>
-      <button className="primary-button" disabled={busy} onClick={() => open(() => api.join(invitation))}>Вступить в круг</button> <a href="/">Пропустить</a>
+      {inviteName ? <>
+        <p>Вас пригласили в круг «{inviteName}». После вступления вы увидите его рекомендации.</p>
+        <button className="primary-button" disabled={busy} onClick={() => open(() => api.join(invitation))}>Вступить в круг</button>
+      </> : inviteError ? <>
+        <p className="notice" role="alert">{inviteError}</p>
+        <button className="secondary-button" onClick={loadInvitation}>Проверить ещё раз</button>
+      </> : <p role="status">Проверяем приглашение…</p>}
+      {' '}<a href="/">Пропустить</a>
     </div>}
     {circles.length ? <ul id="circle-links">{circles.map(circle =>
       <li key={circle.id}><a href={circleURL(circle)}>{circle.name}</a></li>)}</ul>
@@ -84,6 +106,7 @@ function Dashboard({ circles }: { circles: Circle[] }) {
 type Session = { user: Account; circles: Circle[] } | null;
 
 function App() {
+  const invitation = useSyncExternalStore(watchInvitation, inviteToken);
   const [session, setSession] = useState<Session | undefined>();
   const [error, setError] = useState('');
   const [leaving, setLeaving] = useState(false);
@@ -121,8 +144,8 @@ function App() {
     {error && <p className="notice" role="alert">{error} {!session && <a href={location.href}>Обновить страницу</a>}</p>}
     <main>
       {session === undefined && !error && <p role="status">Загружаем…</p>}
-      {session === null && <Auth />}
-      {session && (circle ? <CirclePage circle={circle} /> : <Dashboard circles={session.circles} />)}
+      {session === null && <Auth invitation={invitation} />}
+      {session && (circle ? <CirclePage circle={circle} /> : <Dashboard key={invitation} circles={session.circles} invitation={invitation} />)}
     </main>
   </div>;
 }

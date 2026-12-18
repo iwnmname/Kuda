@@ -18,7 +18,7 @@ export function CirclePage({ circle }: { circle: Circle }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const inviteField = useRef<HTMLInputElement>(null);
   const lastRequest = useRef<{ payload: string; key: string } | null>(null);
-  const inviteURL = location.origin + '/#invite=' + circle.invite;
+  const inviteURL = location.origin + circle.invitePath;
 
   async function loadPlaces() {
     setListError('');

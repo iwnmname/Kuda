@@ -10,10 +10,22 @@ import (
 )
 
 type circle struct {
-	ID     int64  `json:"id"`
-	Name   string `json:"name"`
-	Invite string `json:"invite"`
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Invite     string `json:"invite"`
+	InvitePath string `json:"invitePath"`
 }
+
+func (c *circle) scan(row interface{ Scan(...any) error }) error {
+	if err := row.Scan(&c.ID, &c.Name, &c.Invite); err != nil {
+		return err
+	}
+	c.InvitePath = "/#invite=" + c.Invite
+	return nil
+}
+
+const invitedCircle = `SELECT id,name,invite_token FROM circles
+	WHERE invite_token=$1 AND EXISTS (SELECT 1 FROM circle_members WHERE circle_id=circles.id)`
 
 func registerCircles(mux *http.ServeMux, db *sql.DB) {
 	mux.HandleFunc("GET /api/circles", withAccount(db, func(w http.ResponseWriter, r *http.Request, a account) {
@@ -26,7 +38,7 @@ func registerCircles(mux *http.ServeMux, db *sql.DB) {
 		out := []circle{}
 		for rows.Next() {
 			var c circle
-			if err := rows.Scan(&c.ID, &c.Name, &c.Invite); err != nil {
+			if err := c.scan(rows); err != nil {
 				databaseError(w, err)
 				return
 			}
@@ -44,21 +56,41 @@ func registerCircles(mux *http.ServeMux, db *sql.DB) {
 			return
 		}
 		in.Name = strings.TrimSpace(in.Name)
-		if in.Name == "" || utf8.RuneCountInString(in.Name) > 80 {
+		if in.Name == "" || utf8.RuneCountInString(in.Name) > 80 || strings.ContainsRune(in.Name, 0) {
 			sendJSON(w, 400, "Введите название круга до 80 символов.")
 			return
 		}
 		var c circle
-		err := db.QueryRowContext(r.Context(), `WITH created AS (
+		err := c.scan(db.QueryRowContext(r.Context(), `WITH created AS (
 			INSERT INTO circles(name) VALUES ($1) RETURNING id,name,invite_token
 		), member AS (
 			INSERT INTO circle_members(account_id,circle_id) SELECT $2,id FROM created
-		) SELECT id,name,invite_token FROM created`, in.Name, a.ID).Scan(&c.ID, &c.Name, &c.Invite)
+		) SELECT id,name,invite_token FROM created`, in.Name, a.ID))
 		if err != nil {
 			databaseError(w, err)
 			return
 		}
 		sendJSON(w, 201, c)
+	}))
+	mux.HandleFunc("GET /api/invitations/{token}", withAccount(db, func(w http.ResponseWriter, r *http.Request, _ account) {
+		token := r.PathValue("token")
+		if !requestIDPattern.MatchString(token) {
+			sendJSON(w, 404, "Приглашение недействительно.")
+			return
+		}
+		var invite struct {
+			Name string `json:"name"`
+		}
+		err := db.QueryRowContext(r.Context(), "SELECT name FROM ("+invitedCircle+") AS invited", token).Scan(&invite.Name)
+		if errors.Is(err, sql.ErrNoRows) {
+			sendJSON(w, 404, "Приглашение недействительно.")
+			return
+		}
+		if err != nil {
+			databaseError(w, err)
+			return
+		}
+		sendJSON(w, 200, invite)
 	}))
 	mux.HandleFunc("POST /api/join", withAccount(db, func(w http.ResponseWriter, r *http.Request, a account) {
 		var in struct{ Token string }
@@ -70,11 +102,9 @@ func registerCircles(mux *http.ServeMux, db *sql.DB) {
 			return
 		}
 		var c circle
-		err := db.QueryRowContext(r.Context(), `WITH invited AS (
-			SELECT id,name,invite_token FROM circles WHERE invite_token=$1 AND EXISTS (SELECT 1 FROM circle_members WHERE circle_id=circles.id)
-		), member AS (
+		err := c.scan(db.QueryRowContext(r.Context(), `WITH invited AS (`+invitedCircle+`), member AS (
 			INSERT INTO circle_members(account_id,circle_id) SELECT $2,id FROM invited ON CONFLICT DO NOTHING
-		) SELECT id,name,invite_token FROM invited`, in.Token, a.ID).Scan(&c.ID, &c.Name, &c.Invite)
+		) SELECT id,name,invite_token FROM invited`, in.Token, a.ID))
 		if errors.Is(err, sql.ErrNoRows) {
 			sendJSON(w, 404, "Приглашение недействительно.")
 			return
