@@ -18,6 +18,10 @@ type placeInput struct {
 	Comment string `json:"comment"`
 }
 
+func validPlaceText(value string, limit int) bool {
+	return value != "" && utf8.RuneCountInString(value) <= limit && !strings.ContainsRune(value, 0)
+}
+
 func (a *api) listPlaces(w http.ResponseWriter, r *http.Request, _ db.CurrentAccountRow, id int64) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -39,12 +43,19 @@ func (a *api) createPlace(w http.ResponseWriter, r *http.Request, user db.Curren
 	if !readJSON(w, r, &input) {
 		return
 	}
-	for field, max := range map[*string]int{&input.Name: 60, &input.Address: 80, &input.Comment: 220} {
-		*field = strings.TrimSpace(*field)
-		if *field == "" || utf8.RuneCountInString(*field) > max || strings.ContainsRune(*field, 0) {
-			sendJSON(w, http.StatusBadRequest, "Проверьте заполнение и длину полей.")
-			return
-		}
+	input.Name = strings.TrimSpace(input.Name)
+	input.Address = strings.TrimSpace(input.Address)
+	input.Comment = strings.TrimSpace(input.Comment)
+	switch {
+	case !validPlaceText(input.Name, 60):
+		sendJSON(w, http.StatusBadRequest, "Введите название заведения от 1 до 60 символов.")
+		return
+	case !validPlaceText(input.Address, 80):
+		sendJSON(w, http.StatusBadRequest, "Укажите район или адрес от 1 до 80 символов.")
+		return
+	case !validPlaceText(input.Comment, 220):
+		sendJSON(w, http.StatusBadRequest, "Напишите комментарий от 1 до 220 символов.")
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
