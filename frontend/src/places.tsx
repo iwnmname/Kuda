@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, errorMessage, type Circle, type Place, type PlaceDraft } from './api';
+import { api, APIError, errorMessage, type Circle, type Place, type PlaceDraft } from './api';
 import { BaseMap, HeroArt } from './graphics';
 
 const plurals = new Intl.PluralRules('ru');
@@ -7,6 +7,7 @@ const emptyDraft = { name: '', address: '', comment: '' };
 
 export function CirclePage({ circle }: { circle: Circle }) {
   const [places, setPlaces] = useState<Place[]>();
+  const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState('');
   const [active, setActive] = useState<number>();
   const [saved, setSaved] = useState(false);
@@ -21,11 +22,19 @@ export function CirclePage({ circle }: { circle: Circle }) {
   const inviteURL = location.origin + circle.invitePath;
 
   async function loadPlaces() {
+    setLoading(true);
+    setSaved(false);
     setListError('');
     try {
       setPlaces(await api.places(circle.id));
     } catch (failure) {
+      if (places && failure instanceof APIError && (failure.status === 401 || failure.status === 404)) {
+        location.reload();
+        return;
+      }
       setListError(errorMessage(failure));
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -43,7 +52,9 @@ export function CirclePage({ circle }: { circle: Circle }) {
       comment: draft.comment.trim(),
     };
     if (!input.name || !input.address || !input.comment) {
-      setFormError('Заполните все поля.');
+      if (!input.name) setFormError('Введите название заведения.');
+      else if (!input.address) setFormError('Укажите район или адрес.');
+      else setFormError('Напишите комментарий.');
       return;
     }
     const payload = JSON.stringify(input);
@@ -89,7 +100,7 @@ export function CirclePage({ circle }: { circle: Circle }) {
         <p className="hero-copy">Сохраняйте любимые находки и выбирайте, куда отправиться вместе.</p>
       </div>
       <div className="hero-actions">
-        <button className="primary-button" disabled={!places} onClick={() => dialog.current?.showModal()}>Добавить место</button>
+        <button className="primary-button" disabled={!places || loading} onClick={() => dialog.current?.showModal()}>Добавить место</button>
         <button className="secondary-button" aria-expanded={sharing} onClick={() => setSharing(!sharing)}>Пригласить друзей</button>
       </div>
       <div className="hero-art" aria-hidden="true">
@@ -111,10 +122,15 @@ export function CirclePage({ circle }: { circle: Circle }) {
     </div>
     <div className="content">
       <section className="panel recommendations" aria-labelledby="places-title">
-        <div className="panel-heading"><h2 id="places-title">Рекомендации круга</h2></div>
-        {listError ? <div className="place-list"><p role="alert">{listError}</p><button className="secondary-button" onClick={loadPlaces}>Повторить загрузку</button></div>
-          : !places ? <p id="list-status" role="status">Загружаем места…</p>
-          : !places.length ? <p id="list-status">Здесь пока нет мест. Добавьте первую рекомендацию.</p> : null}
+        <div className="panel-heading">
+          <h2 id="places-title">Рекомендации круга</h2>
+          <button className="secondary-button" disabled={loading || submitting} onClick={loadPlaces}>
+            {listError ? 'Повторить загрузку' : 'Обновить'}
+          </button>
+        </div>
+        {loading && <p id="list-status" role="status">Загружаем места…</p>}
+        {listError && <p className="notice" role="alert">{places && 'Не удалось обновить список. '}{listError}</p>}
+        {!loading && !listError && places?.length === 0 && <p id="list-status">Здесь пока нет мест. Добавьте первую рекомендацию.</p>}
         <div className="place-list">
           {places?.map((place, index) => <article id={`place-${place.id}`} className={`place-card${active === place.id ? ' is-active' : ''}`} key={place.id}>
             <span className="place-number">{String(index + 1).padStart(2, '0')}</span>
