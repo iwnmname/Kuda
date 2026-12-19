@@ -84,7 +84,7 @@ func (a *api) authenticate(signup bool) http.HandlerFunc {
 				sendJSON(w, 401, "Неверный логин или пароль.")
 				return
 			}
-			user = db.CurrentAccountRow{ID: stored.ID, Name: stored.Name}
+			user = db.CurrentAccountRow{ID: stored.ID, Name: stored.Name, Bio: stored.Bio, Avatar: stored.Avatar}
 		}
 
 		if err := a.sessions.RenewToken(ctx); err != nil {

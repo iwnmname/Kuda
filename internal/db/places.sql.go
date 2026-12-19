@@ -7,84 +7,157 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const createPlace = `-- name: CreatePlace :one
 INSERT INTO recommendations AS rec
-    (circle_id, request_id, name, address, comment, author_name, latitude, longitude)
-VALUES ($1, $8::text::uuid, $2, $3, $4, $5, $6, $7)
+    (circle_id, request_id, name, address, comment, author_name, author_id, latitude, longitude, category, branch_id)
+SELECT $1::bigint, $2::text::uuid,
+       $3::text, $4::text, $5::text, $6::text,
+       $7::bigint, $8::float8, $9::float8,
+       $10::text, $11::text
+WHERE EXISTS (SELECT FROM circle_members m
+    WHERE m.account_id = $7 AND m.circle_id = $1 FOR KEY SHARE)
 ON CONFLICT (circle_id, request_id) DO UPDATE SET request_id = EXCLUDED.request_id
-WHERE (rec.name, rec.address, rec.comment, rec.author_name, rec.latitude, rec.longitude)
+WHERE (rec.name, rec.address, rec.comment, rec.author_id, rec.latitude, rec.longitude, rec.category, rec.branch_id)
       IS NOT DISTINCT FROM
-      (EXCLUDED.name, EXCLUDED.address, EXCLUDED.comment, EXCLUDED.author_name, EXCLUDED.latitude, EXCLUDED.longitude)
-RETURNING id, name, address, comment, author_name AS author, category, latitude, longitude
+      (EXCLUDED.name, EXCLUDED.address, EXCLUDED.comment, EXCLUDED.author_id, EXCLUDED.latitude, EXCLUDED.longitude, EXCLUDED.category, EXCLUDED.branch_id)
+RETURNING id
 `
 
 type CreatePlaceParams struct {
 	CircleID   int64    `json:"circleId"`
+	RequestID  string   `json:"requestId"`
 	Name       string   `json:"name"`
 	Address    string   `json:"address"`
 	Comment    string   `json:"comment"`
 	AuthorName string   `json:"authorName"`
+	AuthorID   int64    `json:"authorId"`
 	Latitude   *float64 `json:"latitude"`
 	Longitude  *float64 `json:"longitude"`
-	RequestID  string   `json:"requestId"`
+	Category   string   `json:"category"`
+	BranchID   string   `json:"branchId"`
 }
 
-type CreatePlaceRow struct {
-	ID        int64    `json:"id"`
-	Name      string   `json:"name"`
-	Address   string   `json:"address"`
-	Comment   string   `json:"comment"`
-	Author    string   `json:"author"`
-	Category  string   `json:"category"`
-	Latitude  *float64 `json:"latitude"`
-	Longitude *float64 `json:"longitude"`
-}
-
-func (q *Queries) CreatePlace(ctx context.Context, arg CreatePlaceParams) (CreatePlaceRow, error) {
+func (q *Queries) CreatePlace(ctx context.Context, arg CreatePlaceParams) (int64, error) {
 	row := q.db.QueryRow(ctx, createPlace,
 		arg.CircleID,
+		arg.RequestID,
 		arg.Name,
 		arg.Address,
 		arg.Comment,
 		arg.AuthorName,
+		arg.AuthorID,
 		arg.Latitude,
 		arg.Longitude,
-		arg.RequestID,
+		arg.Category,
+		arg.BranchID,
 	)
-	var i CreatePlaceRow
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.Address,
-		&i.Comment,
-		&i.Author,
-		&i.Category,
-		&i.Latitude,
-		&i.Longitude,
-	)
-	return i, err
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const deletePlace = `-- name: DeletePlace :execrows
+DELETE FROM recommendations r WHERE r.id = $1
+AND (r.author_id = $2::bigint OR EXISTS (
+    SELECT FROM circles c WHERE c.id = r.circle_id AND c.owner_id = $2
+))
+`
+
+type DeletePlaceParams struct {
+	ID     int64 `json:"id"`
+	Viewer int64 `json:"viewer"`
+}
+
+func (q *Queries) DeletePlace(ctx context.Context, arg DeletePlaceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePlace, arg.ID, arg.Viewer)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const editPlace = `-- name: EditPlace :execrows
+UPDATE recommendations r SET comment = $1 WHERE r.id = $2 AND r.author_id = $3::bigint
+AND EXISTS (SELECT FROM circle_members m WHERE m.circle_id = r.circle_id AND m.account_id = $3 FOR KEY SHARE)
+`
+
+type EditPlaceParams struct {
+	Comment string `json:"comment"`
+	ID      int64  `json:"id"`
+	Viewer  int64  `json:"viewer"`
+}
+
+func (q *Queries) EditPlace(ctx context.Context, arg EditPlaceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, editPlace, arg.Comment, arg.ID, arg.Viewer)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const listPlaces = `-- name: ListPlaces :many
-SELECT id, name, address, comment, author_name AS author, category, latitude, longitude
-FROM recommendations WHERE circle_id = $1 ORDER BY id DESC
+SELECT r.id, r.name, r.address, r.comment, r.category, r.latitude, r.longitude, r.branch_id,
+       coalesce(a.display_name, r.author_name)::text AS author, coalesce(a.avatar, '')::text AS avatar,
+       coalesce(r.author_id,0)::bigint AS author_id, r.circle_id, c.kind,
+       CASE WHEN m.account_id IS NULL AND c.kind <> 'public' THEN '' ELSE c.name END::text AS source,
+       coalesce(m.account_id IS NOT NULL AND r.author_id = $1::bigint,false)::boolean AS editable,
+       coalesce(c.owner_id = $1 OR r.author_id = $1,false)::boolean AS removable,
+       (b.place_id IS NOT NULL)::boolean AS saved,
+       greatest(r.created_at, c.published_at)::timestamptz AS posted
+FROM recommendations r
+JOIN circles c ON c.id = r.circle_id
+LEFT JOIN accounts a ON a.id = r.author_id
+LEFT JOIN circle_members m ON m.circle_id = c.id AND m.account_id = $1
+LEFT JOIN bookmarks b ON b.place_id = r.id AND b.account_id = $1
+LEFT JOIN follows f ON f.author_id = c.owner_id AND f.account_id = $1
+WHERE CASE $2::text
+    WHEN 'circle' THEN m.account_id IS NOT NULL AND c.id = $3::bigint
+    WHEN 'created' THEN m.account_id IS NOT NULL AND r.id = $3
+    WHEN 'mine' THEN r.author_id = $1
+    WHEN 'saved' THEN b.place_id IS NOT NULL AND (m.account_id IS NOT NULL OR c.kind = 'public')
+    WHEN 'public' THEN c.kind = 'public' AND c.owner_id = $3
+    WHEN 'feed' THEN c.kind = 'public' AND f.account_id IS NOT NULL
+    WHEN 'map' THEN m.account_id IS NOT NULL OR (c.kind = 'public' AND f.account_id IS NOT NULL)
+    ELSE false END
+ORDER BY CASE WHEN $2 = 'saved' THEN b.created_at
+              WHEN $2 = 'feed' THEN greatest(r.created_at, c.published_at) END DESC, r.id DESC
 `
 
-type ListPlacesRow struct {
-	ID        int64    `json:"id"`
-	Name      string   `json:"name"`
-	Address   string   `json:"address"`
-	Comment   string   `json:"comment"`
-	Author    string   `json:"author"`
-	Category  string   `json:"category"`
-	Latitude  *float64 `json:"latitude"`
-	Longitude *float64 `json:"longitude"`
+type ListPlacesParams struct {
+	Viewer int64  `json:"viewer"`
+	Scope  string `json:"scope"`
+	Target int64  `json:"target"`
 }
 
-func (q *Queries) ListPlaces(ctx context.Context, circleID int64) ([]ListPlacesRow, error) {
-	rows, err := q.db.Query(ctx, listPlaces, circleID)
+type ListPlacesRow struct {
+	ID        int64              `json:"id"`
+	Name      string             `json:"name"`
+	Address   string             `json:"address"`
+	Comment   string             `json:"comment"`
+	Category  string             `json:"category"`
+	Latitude  *float64           `json:"latitude"`
+	Longitude *float64           `json:"longitude"`
+	BranchID  string             `json:"branchId"`
+	Author    string             `json:"author"`
+	Avatar    string             `json:"avatar"`
+	AuthorID  int64              `json:"authorId"`
+	CircleID  int64              `json:"circleId"`
+	Kind      string             `json:"kind"`
+	Source    string             `json:"source"`
+	Editable  bool               `json:"editable"`
+	Removable bool               `json:"removable"`
+	Saved     bool               `json:"saved"`
+	Posted    pgtype.Timestamptz `json:"posted"`
+}
+
+// All readers (including bookmarks) check current visibility on every request.
+// 'mine' deliberately exposes only the caller's own records after removal.
+func (q *Queries) ListPlaces(ctx context.Context, arg ListPlacesParams) ([]ListPlacesRow, error) {
+	rows, err := q.db.Query(ctx, listPlaces, arg.Viewer, arg.Scope, arg.Target)
 	if err != nil {
 		return nil, err
 	}
@@ -97,10 +170,20 @@ func (q *Queries) ListPlaces(ctx context.Context, circleID int64) ([]ListPlacesR
 			&i.Name,
 			&i.Address,
 			&i.Comment,
-			&i.Author,
 			&i.Category,
 			&i.Latitude,
 			&i.Longitude,
+			&i.BranchID,
+			&i.Author,
+			&i.Avatar,
+			&i.AuthorID,
+			&i.CircleID,
+			&i.Kind,
+			&i.Source,
+			&i.Editable,
+			&i.Removable,
+			&i.Saved,
+			&i.Posted,
 		); err != nil {
 			return nil, err
 		}
@@ -110,4 +193,41 @@ func (q *Queries) ListPlaces(ctx context.Context, circleID int64) ([]ListPlacesR
 		return nil, err
 	}
 	return items, nil
+}
+
+const savePlace = `-- name: SavePlace :execrows
+INSERT INTO bookmarks (account_id, place_id)
+SELECT $1::bigint, r.id FROM recommendations r JOIN circles c ON c.id = r.circle_id
+WHERE r.id = $2::bigint AND r.author_id IS DISTINCT FROM $1
+AND (c.kind = 'public' OR EXISTS (
+    SELECT FROM circle_members m WHERE m.circle_id = c.id AND m.account_id = $1
+))
+ON CONFLICT (account_id, place_id) DO UPDATE SET place_id = EXCLUDED.place_id
+`
+
+type SavePlaceParams struct {
+	Viewer int64 `json:"viewer"`
+	Place  int64 `json:"place"`
+}
+
+func (q *Queries) SavePlace(ctx context.Context, arg SavePlaceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, savePlace, arg.Viewer, arg.Place)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const unsavePlace = `-- name: UnsavePlace :exec
+DELETE FROM bookmarks WHERE account_id = $1 AND place_id = $2
+`
+
+type UnsavePlaceParams struct {
+	AccountID int64 `json:"accountId"`
+	PlaceID   int64 `json:"placeId"`
+}
+
+func (q *Queries) UnsavePlace(ctx context.Context, arg UnsavePlaceParams) error {
+	_, err := q.db.Exec(ctx, unsavePlace, arg.AccountID, arg.PlaceID)
+	return err
 }

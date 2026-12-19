@@ -11,35 +11,63 @@ import (
 
 const createCircle = `-- name: CreateCircle :one
 WITH created AS (
-    INSERT INTO circles (name) VALUES ($1) RETURNING id, name, invite_token
+    INSERT INTO circles (name, owner_id, kind) VALUES ($1, $3::bigint, $2)
+    RETURNING id, name, invite_token, owner_id, kind, created_at, published_at
 ), member AS (
-    INSERT INTO circle_members (account_id, circle_id) SELECT $2::bigint, id FROM created
+    INSERT INTO circle_members (account_id, circle_id) SELECT owner_id, id FROM created
 )
-SELECT id, name, invite_token::text AS invite FROM created
+SELECT id, name, kind, coalesce(owner_id,0)::bigint AS owner_id,
+       CASE WHEN kind = 'circle' THEN invite_token::text ELSE '' END::text AS invite
+FROM created
 `
 
 type CreateCircleParams struct {
 	Name      string `json:"name"`
+	Kind      string `json:"kind"`
 	AccountID int64  `json:"accountId"`
 }
 
 type CreateCircleRow struct {
-	ID     int64  `json:"id"`
-	Name   string `json:"name"`
-	Invite string `json:"invite"`
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	OwnerID int64  `json:"ownerId"`
+	Invite  string `json:"invite"`
 }
 
 func (q *Queries) CreateCircle(ctx context.Context, arg CreateCircleParams) (CreateCircleRow, error) {
-	row := q.db.QueryRow(ctx, createCircle, arg.Name, arg.AccountID)
+	row := q.db.QueryRow(ctx, createCircle, arg.Name, arg.Kind, arg.AccountID)
 	var i CreateCircleRow
-	err := row.Scan(&i.ID, &i.Name, &i.Invite)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Kind,
+		&i.OwnerID,
+		&i.Invite,
+	)
 	return i, err
+}
+
+const deleteCollection = `-- name: DeleteCollection :execrows
+DELETE FROM circles WHERE id = $1 AND owner_id = $2::bigint AND kind IN ('private','public')
+`
+
+type DeleteCollectionParams struct {
+	ID     int64 `json:"id"`
+	Viewer int64 `json:"viewer"`
+}
+
+func (q *Queries) DeleteCollection(ctx context.Context, arg DeleteCollectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteCollection, arg.ID, arg.Viewer)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const invitationName = `-- name: InvitationName :one
 SELECT name FROM circles
-WHERE invite_token = $1::text::uuid
-AND EXISTS (SELECT 1 FROM circle_members WHERE circle_id = circles.id)
+WHERE kind = 'circle' AND invite_token = $1::text::uuid AND owner_id IS NOT NULL
 `
 
 func (q *Queries) InvitationName(ctx context.Context, token string) (string, error) {
@@ -67,36 +95,47 @@ func (q *Queries) IsMember(ctx context.Context, arg IsMemberParams) (bool, error
 
 const joinCircle = `-- name: JoinCircle :one
 WITH invited AS (
-    SELECT id, name, invite_token FROM circles
-    WHERE invite_token = $1::text::uuid
-    AND EXISTS (SELECT 1 FROM circle_members WHERE circle_id = circles.id)
+    SELECT id, name, invite_token, owner_id, kind, created_at, published_at FROM circles
+    WHERE kind = 'circle' AND invite_token = $2::text::uuid AND owner_id IS NOT NULL
+    FOR UPDATE
 ), member AS (
     INSERT INTO circle_members (account_id, circle_id)
-    SELECT $2::bigint, id FROM invited ON CONFLICT DO NOTHING
+    SELECT $1::bigint, id FROM invited ON CONFLICT DO NOTHING
 )
-SELECT id, name, invite_token::text AS invite FROM invited
+SELECT id, name, kind, coalesce(owner_id,0)::bigint AS owner_id,
+       CASE WHEN owner_id = $1::bigint THEN invite_token::text ELSE '' END::text AS invite
+FROM invited
 `
 
 type JoinCircleParams struct {
-	Token     string `json:"token"`
 	AccountID int64  `json:"accountId"`
+	Token     string `json:"token"`
 }
 
 type JoinCircleRow struct {
-	ID     int64  `json:"id"`
-	Name   string `json:"name"`
-	Invite string `json:"invite"`
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	OwnerID int64  `json:"ownerId"`
+	Invite  string `json:"invite"`
 }
 
 func (q *Queries) JoinCircle(ctx context.Context, arg JoinCircleParams) (JoinCircleRow, error) {
-	row := q.db.QueryRow(ctx, joinCircle, arg.Token, arg.AccountID)
+	row := q.db.QueryRow(ctx, joinCircle, arg.AccountID, arg.Token)
 	var i JoinCircleRow
-	err := row.Scan(&i.ID, &i.Name, &i.Invite)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Kind,
+		&i.OwnerID,
+		&i.Invite,
+	)
 	return i, err
 }
 
 const listCircles = `-- name: ListCircles :many
-SELECT c.id, c.name, c.invite_token::text AS invite
+SELECT c.id, c.name, c.kind, coalesce(c.owner_id, 0)::bigint AS owner_id,
+       CASE WHEN c.kind = 'circle' AND c.owner_id = m.account_id THEN c.invite_token::text ELSE '' END::text AS invite
 FROM circles c
 JOIN circle_members m ON c.id = m.circle_id
 WHERE m.account_id = $1
@@ -104,9 +143,11 @@ ORDER BY c.id DESC
 `
 
 type ListCirclesRow struct {
-	ID     int64  `json:"id"`
-	Name   string `json:"name"`
-	Invite string `json:"invite"`
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	OwnerID int64  `json:"ownerId"`
+	Invite  string `json:"invite"`
 }
 
 func (q *Queries) ListCircles(ctx context.Context, accountID int64) ([]ListCirclesRow, error) {
@@ -118,7 +159,13 @@ func (q *Queries) ListCircles(ctx context.Context, accountID int64) ([]ListCircl
 	items := []ListCirclesRow{}
 	for rows.Next() {
 		var i ListCirclesRow
-		if err := rows.Scan(&i.ID, &i.Name, &i.Invite); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Kind,
+			&i.OwnerID,
+			&i.Invite,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -127,4 +174,113 @@ func (q *Queries) ListCircles(ctx context.Context, accountID int64) ([]ListCircl
 		return nil, err
 	}
 	return items, nil
+}
+
+const members = `-- name: Members :many
+SELECT a.id, a.display_name AS name, a.avatar
+FROM accounts a JOIN circle_members m ON a.id = m.account_id
+WHERE m.circle_id = $1 AND EXISTS (
+    SELECT FROM circle_members v WHERE v.circle_id = m.circle_id AND v.account_id = $2
+)
+ORDER BY a.id
+`
+
+type MembersParams struct {
+	CircleID int64 `json:"circleId"`
+	Viewer   int64 `json:"viewer"`
+}
+
+type MembersRow struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Avatar string `json:"avatar"`
+}
+
+func (q *Queries) Members(ctx context.Context, arg MembersParams) ([]MembersRow, error) {
+	rows, err := q.db.Query(ctx, members, arg.CircleID, arg.Viewer)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []MembersRow{}
+	for rows.Next() {
+		var i MembersRow
+		if err := rows.Scan(&i.ID, &i.Name, &i.Avatar); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const removeMember = `-- name: RemoveMember :execrows
+WITH owned AS (
+    UPDATE circles SET invite_token = gen_random_uuid()
+    WHERE id = $2 AND owner_id = $3::bigint
+      AND kind = 'circle' AND owner_id <> $1::bigint
+      AND EXISTS (SELECT FROM circle_members m WHERE m.circle_id = circles.id AND m.account_id = $1)
+    RETURNING id
+)
+DELETE FROM circle_members AS target WHERE target.circle_id IN (SELECT id FROM owned) AND target.account_id = $1
+`
+
+type RemoveMemberParams struct {
+	Member   int64 `json:"member"`
+	CircleID int64 `json:"circleId"`
+	Viewer   int64 `json:"viewer"`
+}
+
+func (q *Queries) RemoveMember(ctx context.Context, arg RemoveMemberParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeMember, arg.Member, arg.CircleID, arg.Viewer)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const revokeInvite = `-- name: RevokeInvite :execrows
+UPDATE circles SET invite_token = gen_random_uuid()
+WHERE id = $1 AND owner_id = $2::bigint AND kind = 'circle'
+`
+
+type RevokeInviteParams struct {
+	ID     int64 `json:"id"`
+	Viewer int64 `json:"viewer"`
+}
+
+func (q *Queries) RevokeInvite(ctx context.Context, arg RevokeInviteParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeInvite, arg.ID, arg.Viewer)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateCollection = `-- name: UpdateCollection :execrows
+UPDATE circles SET name = $1, kind = $3::text,
+    published_at = CASE WHEN $3::text = 'public' THEN coalesce(published_at, now()) END
+WHERE id = $2 AND owner_id = $4::bigint AND kind IN ('private','public')
+`
+
+type UpdateCollectionParams struct {
+	Name   string `json:"name"`
+	ID     int64  `json:"id"`
+	Kind   string `json:"kind"`
+	Viewer int64  `json:"viewer"`
+}
+
+func (q *Queries) UpdateCollection(ctx context.Context, arg UpdateCollectionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateCollection,
+		arg.Name,
+		arg.ID,
+		arg.Kind,
+		arg.Viewer,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

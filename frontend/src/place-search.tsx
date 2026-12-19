@@ -65,7 +65,7 @@ export function PlaceSearch({ enabled, center, draft, onChange, submitting }: Pr
         onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
         onChange={event => {
           setFocused(true);
-          onChange({ ...draft, name: event.target.value, address: located ? '' : draft.address, latitude: null, longitude: null });
+          onChange({ ...draft, name: event.target.value, address: located ? '' : draft.address, latitude: null, longitude: null, branchId: '' });
         }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing) return;
@@ -90,7 +90,7 @@ export function PlaceSearch({ enabled, center, draft, onChange, submitting }: Pr
     </div>
     <label className="field"><span>Район или адрес</span>
       <input value={draft.address} maxLength={80} readOnly={submitting} required
-        onChange={event => onChange({ ...draft, address: event.target.value, latitude: null, longitude: null })} />
+        onChange={event => onChange({ ...draft, address: event.target.value, latitude: null, longitude: null, branchId: '' })} />
     </label>
   </>;
 }

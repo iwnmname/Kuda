@@ -16,14 +16,15 @@ DECLARE
     taken text;
 BEGIN
     SELECT f.login INTO taken FROM friends f JOIN accounts a USING (login)
-    WHERE a.password_hash <> f.hash OR a.display_name <> f.name LIMIT 1;
+    WHERE a.password_hash <> f.hash LIMIT 1;
     IF FOUND THEN
         RAISE EXCEPTION 'Логин % уже занят. Демо не изменило базу.', taken;
     END IF;
 END $$;
 
-INSERT INTO accounts (login, display_name, password_hash)
-SELECT login, name, hash FROM friends
+INSERT INTO accounts (login, display_name, password_hash, avatar)
+SELECT login, name, hash, CASE login WHEN 'ilya' THEN '🌿' WHEN 'anya_demo' THEN '🍒'
+    WHEN 'katya_demo' THEN '🌻' WHEN 'nikita_demo' THEN '☕' ELSE '⛵' END FROM friends
 ON CONFLICT (login) DO NOTHING;
 
 -- Keep local fixture identities separate from personal circles with the same name.
@@ -46,19 +47,36 @@ BEGIN
     LOOP
         INSERT INTO circles (name) VALUES (fixture.name) RETURNING id INTO created_id;
         INSERT INTO demo.circles (slug, circle_id) VALUES (fixture.slug, created_id);
+        INSERT INTO circle_members (account_id, circle_id)
+        SELECT a.id, created_id FROM friends f JOIN accounts a USING (login);
     END LOOP;
 END $$;
 
-INSERT INTO circle_members (account_id, circle_id)
-SELECT a.id, c.circle_id
-FROM friends f JOIN accounts a USING (login) CROSS JOIN demo.circles c
-ON CONFLICT DO NOTHING;
+UPDATE circles SET owner_id = (SELECT id FROM accounts WHERE login = 'ilya')
+WHERE id IN (SELECT circle_id FROM demo.circles WHERE slug IN ('coffee','weekend')) AND owner_id IS NULL;
+
+DO $$
+DECLARE
+    author bigint := (SELECT id FROM accounts WHERE login = 'katya_demo');
+    collection bigint;
+BEGIN
+    IF NOT EXISTS (SELECT FROM demo.circles WHERE slug = 'guide') THEN
+        INSERT INTO circles (name, kind, owner_id, published_at)
+        VALUES ('Кофе и прогулка по центру', 'public', author, now()) RETURNING id INTO collection;
+        INSERT INTO demo.circles VALUES ('guide', collection);
+        INSERT INTO circle_members (account_id, circle_id) VALUES (author, collection);
+    END IF;
+END $$;
 
 -- Only the demo circles receive these recommendations.
 INSERT INTO recommendations
-    (circle_id, seed_key, name, category, address, latitude, longitude, author_name, comment)
-SELECT c.circle_id, p.key, p.name, p.category, p.address, p.lat, p.lon, a.display_name, p.comment
+    (circle_id, seed_key, name, category, address, latitude, longitude, author_name, author_id, comment)
+SELECT c.circle_id, p.key, p.name, p.category, p.address, p.lat, p.lon, a.display_name, a.id, p.comment
 FROM (VALUES
+    ('guide', 'start', 'Yagoda', 'Кофейня', 'Невский проспект, 15', 59.935949, 30.318890,
+        'katya_demo', 'Беру кофе у Зелёного моста. Дальше иду вдоль Мойки до Дворцовой.'),
+    ('guide', 'books', 'Подписные издания', 'Книжный магазин', 'Литейный проспект, 57', 59.934368, 30.347731,
+        'katya_demo', 'Завершаю прогулку на втором этаже у окна с книгой и чаем.'),
     ('coffee', 'yagoda', 'Yagoda', 'Кофейня', 'Невский проспект, 15', 59.935949, 30.318890,
         'katya_demo', 'Беру капучино с собой и иду вдоль Мойки до Дворцовой.'),
     ('coffee', 'bushe', 'Буше', 'Пекарня', 'Улица Льва Толстого, 1/3', 59.965416, 30.312694,
@@ -80,4 +98,5 @@ FROM (VALUES
 ) AS p(slug, key, name, category, address, lat, lon, login, comment)
 JOIN demo.circles c ON c.slug = p.slug
 JOIN accounts a ON a.login = p.login
-ON CONFLICT (circle_id, seed_key) DO NOTHING;
+ON CONFLICT (circle_id, seed_key) DO UPDATE SET author_id = EXCLUDED.author_id
+WHERE recommendations.author_id IS NULL;

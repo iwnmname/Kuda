@@ -1,6 +1,13 @@
 name: kuda-prod
 
+x-logs: &logs
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 x-backend: &backend
+  logging: *logs
   image: ${KUDA_IMAGES:?Set KUDA_IMAGES}/backend:${KUDA_TAG:?Use deploy/kuda}
   pull_policy: never
   environment: &database
@@ -13,6 +20,7 @@ x-backend: &backend
 
 services:
   db:
+    logging: *logs
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
@@ -52,6 +60,7 @@ services:
         condition: service_completed_successfully
 
   frontend:
+    logging: *logs
     image: ${KUDA_IMAGES:?Set KUDA_IMAGES}/frontend:${KUDA_TAG:?Use deploy/kuda}
     pull_policy: never
     restart: unless-stopped
@@ -59,6 +68,7 @@ services:
     depends_on: [app]
 
   caddy:
+    logging: *logs
     image: caddy:2-alpine
     restart: unless-stopped
     depends_on: [frontend]

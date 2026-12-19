@@ -1,11 +1,18 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, APIError, errorMessage, type Account, type Circle } from './api';
+import { api, APIError, errorMessage, type Account, type Circle, type Library } from './api';
 import { BrandMark } from './graphics';
 import { CirclePage } from './places';
+import { Authors, Avatar, Profile } from './people';
 import './styles.css';
+import './social.css';
 
-const circleID = new URLSearchParams(location.search).get('circle');
+const params = new URLSearchParams(location.search);
+const circleID = params.get('circle');
+const authorID = Number(params.get('author'));
+const tab = params.get('tab') || '';
+const navigation = [['', 'Мои места'], ['map', 'На карте'], ['saved', 'Хочу сходить'], ['feed', 'Лента'], ['authors', 'Авторы']];
+const library = ['map','saved','mine','feed'].includes(tab) ? tab as Library : undefined;
 const circleURL = (circle: Circle) => '/?circle=' + circle.id;
 const inviteToken = () => new URLSearchParams(location.hash.slice(1)).get('invite');
 function watchInvitation(notify: () => void) {
@@ -52,6 +59,7 @@ function Auth({ invitation }: { invitation: string | null }) {
 function Dashboard({ circles, invitation }: { circles: Circle[]; invitation: string | null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [personal, setPersonal] = useState(false);
   const [inviteName, setInviteName] = useState('');
   const [inviteError, setInviteError] = useState('');
 
@@ -76,10 +84,11 @@ function Dashboard({ circles, invitation }: { circles: Circle[]; invitation: str
     }
   }
 
-  return <section className="workspace">
-    <h1>Мои круги</h1>
+  return <section className="hub">
+    <div className="page-title"><div><p className="eyebrow">Мои места</p><h1>Мои круги</h1></div>
+      <a className="chip" href="/?tab=mine">Мои рекомендации ↗</a></div>
     {(error || circleID) && <p className="notice" role="alert">{error || 'Этот круг недоступен. Попросите у друга ссылку-приглашение.'}</p>}
-    {invitation && <div>
+    {invitation && <div className="invitation">
       {inviteName ? <>
         <p>Вас пригласили в круг «{inviteName}». После вступления вы увидите его рекомендации.</p>
         <button className="primary-button" disabled={busy} onClick={() => open(() => api.join(invitation))}>Вступить в круг</button>
@@ -89,18 +98,36 @@ function Dashboard({ circles, invitation }: { circles: Circle[]; invitation: str
       </> : <p role="status">Проверяем приглашение…</p>}
       {' '}<a href="/">Пропустить</a>
     </div>}
-    {circles.length ? <ul id="circle-links">{circles.map(circle =>
-      <li key={circle.id}><a href={circleURL(circle)}>{circle.name}</a></li>)}</ul>
-      : <p id="empty-circles">Пока нет кругов. Создайте первый или откройте приглашение от друга.</p>}
-    <form onSubmit={event => {
+    <div className="tiles" id="circle-links">
+      {circles.filter(c => c.kind === 'circle').map(c => <Tile key={c.id} circle={c} />)}
+      {!circles.some(c => c.kind === 'circle') && <p id="empty-circles">Создайте первый круг или откройте приглашение от друга.</p>}
+    </div>
+    <h2 className="section-title">Личные подборки</h2>
+    <div className="tiles">
+      {circles.filter(c => c.kind !== 'circle').map(c => <Tile key={c.id} circle={c} />)}
+      {!circles.some(c => c.kind !== 'circle') && <p>Соберите места для себя. Подборку можно опубликовать на странице автора.</p>}
+    </div>
+    <form className="new-list" onSubmit={event => {
       event.preventDefault();
       const name = String(new FormData(event.currentTarget).get('name'));
-      void open(() => api.createCircle(name));
+      void open(() => api.createCircle(name, personal ? 'private' : 'circle'));
     }}>
-      <label className="field"><span>Название нового круга</span><input name="name" maxLength={80} required placeholder="Например, Кофе с друзьями" /></label>
-      <button className="primary-button" disabled={busy}>Создать круг</button>
+      <div className="row">
+        <button type="button" className="chip" aria-pressed={!personal} onClick={() => setPersonal(false)}>Общий круг</button>
+        <button type="button" className="chip" aria-pressed={personal} onClick={() => setPersonal(true)}>Личная подборка</button>
+      </div>
+      <label className="field"><span>{personal ? 'Название подборки' : 'Название нового круга'}</span>
+        <input name="name" maxLength={80} required placeholder="Например, Завтраки на Петроградской" /></label>
+      <button className="primary-button" disabled={busy}>{personal ? 'Создать подборку' : 'Создать круг'}</button>
     </form>
   </section>;
+}
+
+function Tile({ circle }: { circle: Circle }) {
+  return <a className={'tile cover ' + circle.kind} href={circleURL(circle)}>
+    <small>{circle.kind === 'public' ? 'Опубликовано' : circle.kind === 'private' ? 'Только я' : circle.invitePath ? 'Я владелец' : 'Участник'}</small>
+    <h2>{circle.name}</h2><span aria-hidden="true">↗</span>
+  </a>;
 }
 
 type Session = { user: Account; circles: Circle[] } | null;
@@ -136,16 +163,26 @@ function App() {
     <header className="topbar">
       <a className="brand" href="/" aria-label="Kuda — главная"><BrandMark /><span className="brand-name">Kuda</span></a>
       {session && <div className="topbar-right">
-        <span className="topbar-label">{session.user.name}</span>
-        {circle && <a href="/">Мои круги</a>}
+        <a className="row identity" href="/?tab=profile" aria-label="Мой профиль"><Avatar {...session.user} /><span className="topbar-label">{session.user.name}</span></a>
         <button className="secondary-button" disabled={leaving} onClick={logout}>Выйти</button>
       </div>}
+      {session === null && authorID > 0 && <a href="/">Войти в Kuda</a>}
     </header>
+    {session && <nav className="navigation" aria-label="Разделы">
+      {navigation.map(([key,label]) => <a key={key} href={key ? '/?tab=' + key : '/'}
+        aria-current={(authorID ? key === 'authors' : key === tab) ? 'page' : undefined}>{label}</a>)}
+    </nav>}
     {error && <p className="notice" role="alert">{error} {!session && <a href={location.href}>Обновить страницу</a>}</p>}
     <main>
       {session === undefined && !error && <p role="status">Загружаем…</p>}
-      {session === null && <Auth invitation={invitation} />}
-      {session && (circle ? <CirclePage circle={circle} /> : <Dashboard key={invitation} circles={session.circles} invitation={invitation} />)}
+      {session !== undefined && (authorID > 0 && !invitation
+        ? <CirclePage authorID={authorID} user={session?.user} />
+        : !session ? <Auth invitation={invitation} />
+        : invitation ? <Dashboard key={invitation} circles={session.circles} invitation={invitation} />
+        : circle || library ? <CirclePage circle={circle} library={library} user={session.user} />
+        : tab === 'profile' ? <Profile user={session.user} />
+        : tab === 'authors' ? <Authors user={session.user} />
+        : <Dashboard circles={session.circles} invitation={null} />)}
     </main>
   </div>;
 }
