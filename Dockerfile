@@ -1,9 +1,11 @@
-FROM golang:1.25-alpine AS build
+FROM golang:1.26-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY *.go ./
-RUN CGO_ENABLED=0 go build -trimpath -o /kuda .
+COPY cmd ./cmd
+COPY internal ./internal
+COPY db/migrations ./db/migrations
+RUN CGO_ENABLED=0 go build -trimpath -o /kuda ./cmd/server
 
 FROM scratch
 WORKDIR /app

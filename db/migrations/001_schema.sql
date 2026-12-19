@@ -1,4 +1,4 @@
-BEGIN;
+-- +goose Up
 
 CREATE TABLE IF NOT EXISTS circles (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -24,5 +24,3 @@ CREATE TABLE IF NOT EXISTS recommendations (
 ALTER TABLE recommendations ADD COLUMN IF NOT EXISTS request_id uuid;
 CREATE UNIQUE INDEX IF NOT EXISTS recommendations_circle_request_id
     ON recommendations (circle_id, request_id);
-
-COMMIT;
