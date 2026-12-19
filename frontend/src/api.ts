@@ -6,7 +6,7 @@ export type Library = 'map' | 'saved' | 'mine' | 'feed';
 export type Publication = { author: Account; collections: Pick<Circle, 'id' | 'name'>[]; places: Place[] };
 export type Point = { latitude: number; longitude: number };
 export type Suggestion = Point & { name: string; address: string; branchId: string };
-export type MapConfig = { mapKey: string; search: boolean };
+export type MapConfig = { mapKey: string; search: boolean; browserSearch?: boolean };
 export type PlaceDraft = {
   name: string; address: string; comment: string; branchId: string; category: string;
   latitude: number | null; longitude: number | null;

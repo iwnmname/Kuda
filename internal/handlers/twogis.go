@@ -35,7 +35,12 @@ type suggestion struct {
 }
 
 func (a *api) mapConfig(w http.ResponseWriter, _ *http.Request, _ db.CurrentAccountRow) {
-	sendJSON(w, http.StatusOK, map[string]any{"mapKey": a.mapKey, "search": a.searchKey != ""})
+	config := map[string]any{"mapKey": a.mapKey, "search": a.searchKey != ""}
+	if a.browserSearch && a.mapKey != "" {
+		config["browserSearch"] = true
+		config["search"] = true
+	}
+	sendJSON(w, http.StatusOK, config)
 }
 
 func (a *api) suggest(w http.ResponseWriter, r *http.Request, _ db.CurrentAccountRow) {

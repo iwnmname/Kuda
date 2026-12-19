@@ -181,7 +181,7 @@ export function CirclePage({ circle, library, authorID, user }: Props) {
     <dialog ref={dialog} id="place-dialog" aria-labelledby="dialog-title" onCancel={event => { if (submitting) event.preventDefault(); }}>
       <div className="dialog-head"><h2 id="dialog-title">Новое место</h2><button className="close-button" disabled={submitting} aria-label="Закрыть форму" onClick={() => dialog.current?.close()}>×</button></div>
       <form className="place-form" onSubmit={savePlace}>
-        <PlaceSearch enabled={!!config?.search} draft={draft} onChange={setDraft} center={center} submitting={submitting} />
+        <PlaceSearch config={config} draft={draft} onChange={setDraft} center={center} submitting={submitting} />
         <label className="field"><span>Категория</span>
           <select value={draft.category} disabled={submitting} onChange={e => setDraft({ ...draft, category: e.target.value })}>
             {['Кофейня','Ресторан','Бар','Пекарня','Музей','Парк','Книжный магазин','Другое'].map(c => <option key={c}>{c}</option>)}
