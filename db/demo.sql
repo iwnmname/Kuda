@@ -55,17 +55,44 @@ END $$;
 UPDATE circles SET owner_id = (SELECT id FROM accounts WHERE login = 'ilya')
 WHERE id IN (SELECT circle_id FROM demo.circles WHERE slug IN ('coffee','weekend')) AND owner_id IS NULL;
 
+-- Seed social features once, including upgrades from the original two circles.
+-- A later make demo must respect unfollows, removed bookmarks and deletions.
+CREATE TABLE IF NOT EXISTS demo.fixtures (name text PRIMARY KEY);
+CREATE TEMP TABLE pending ON COMMIT DROP AS
+SELECT name FROM (VALUES ('social')) AS versions(name)
+EXCEPT SELECT name FROM demo.fixtures;
+
 DO $$
 DECLARE
-    author bigint := (SELECT id FROM accounts WHERE login = 'katya_demo');
+    f record;
     collection bigint;
 BEGIN
-    IF NOT EXISTS (SELECT FROM demo.circles WHERE slug = 'guide') THEN
+    IF NOT EXISTS (SELECT FROM pending) THEN RETURN; END IF;
+    UPDATE accounts a SET
+        avatar = CASE WHEN a.avatar <> '' THEN a.avatar ELSE profile.picture END,
+        bio = CASE WHEN a.bio <> '' THEN a.bio ELSE profile.about END
+    FROM (VALUES
+        ('ilya', '🌿', 'Ищу места для длинных прогулок по Петербургу.'),
+        ('anya_demo', '🍒', 'Люблю фильтр, тихие дворики и современное искусство.'),
+        ('katya_demo', '🌻', 'Собираю короткие маршруты с остановками на кофе.'),
+        ('nikita_demo', '☕', 'Хожу на выставки и знаю, куда заглянуть в дождь.'),
+        ('dima_demo', '⛵', 'Читаю в кафе, гуляю у залива.')
+    ) AS profile(login, picture, about)
+    WHERE a.login = profile.login;
+
+    FOR f IN SELECT a.id, v.* FROM (VALUES
+        ('guide', 'katya_demo', 'Кофе и прогулка по центру', 'public'),
+        ('rain', 'nikita_demo', 'Куда пойти в дождь', 'public'),
+        ('water', 'ilya', 'Вечер у воды', 'private')
+    ) AS v(slug, login, name, kind) JOIN accounts a USING (login)
+    WHERE NOT EXISTS (SELECT FROM demo.circles c WHERE c.slug = v.slug)
+    LOOP
         INSERT INTO circles (name, kind, owner_id, published_at)
-        VALUES ('Кофе и прогулка по центру', 'public', author, now()) RETURNING id INTO collection;
-        INSERT INTO demo.circles VALUES ('guide', collection);
-        INSERT INTO circle_members (account_id, circle_id) VALUES (author, collection);
-    END IF;
+        VALUES (f.name, f.kind, f.id, CASE WHEN f.kind = 'public' THEN now() END)
+        RETURNING id INTO collection;
+        INSERT INTO demo.circles VALUES (f.slug, collection);
+        INSERT INTO circle_members (account_id, circle_id) VALUES (f.id, collection);
+    END LOOP;
 END $$;
 
 -- Only the demo circles receive these recommendations.
@@ -73,6 +100,14 @@ INSERT INTO recommendations
     (circle_id, seed_key, name, category, address, latitude, longitude, author_name, author_id, comment)
 SELECT c.circle_id, p.key, p.name, p.category, p.address, p.lat, p.lon, a.display_name, a.id, p.comment
 FROM (VALUES
+    ('water', 'island', 'Стрелка Васильевского острова', 'Набережная', 'Биржевая площадь', 59.944096, 30.306940,
+        'ilya', 'Начинаю с Ростральных колонн и иду вдоль Невы к закату.'),
+    ('water', 'sphinx', 'Сфинксы у Академии художеств', 'Набережная', 'Университетская набережная, 17', 59.937498, 30.290252,
+        'ilya', 'Здесь хорошо посидеть на ступенях с видом на Исаакиевский собор.'),
+    ('rain', 'museum', 'Эрарта', 'Музей', '29-я линия В.О., 2', 59.932026, 30.251225,
+        'nikita_demo', 'Сначала смотрю временные выставки. В гардеробе можно оставить мокрый зонт.'),
+    ('rain', 'stars', 'Планетарий № 1', 'Планетарий', 'Набережная Обводного канала, 74 лит. Ц', 59.911685, 30.331078,
+        'nikita_demo', 'После сеанса загляните в соседний зал с моделями космических аппаратов.'),
     ('guide', 'start', 'Yagoda', 'Кофейня', 'Невский проспект, 15', 59.935949, 30.318890,
         'katya_demo', 'Беру кофе у Зелёного моста. Дальше иду вдоль Мойки до Дворцовой.'),
     ('guide', 'books', 'Подписные издания', 'Книжный магазин', 'Литейный проспект, 57', 59.934368, 30.347731,
@@ -98,5 +133,22 @@ FROM (VALUES
 ) AS p(slug, key, name, category, address, lat, lon, login, comment)
 JOIN demo.circles c ON c.slug = p.slug
 JOIN accounts a ON a.login = p.login
+WHERE EXISTS (SELECT FROM pending)
 ON CONFLICT (circle_id, seed_key) DO UPDATE SET author_id = EXCLUDED.author_id
 WHERE recommendations.author_id IS NULL;
+
+INSERT INTO follows (account_id, author_id)
+SELECT reader.id, author.id FROM accounts reader CROSS JOIN accounts author
+WHERE reader.login = 'ilya' AND author.login = 'katya_demo' AND EXISTS (SELECT FROM pending)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO bookmarks (account_id, place_id)
+SELECT a.id, r.id FROM accounts a
+JOIN circle_members m ON a.id = m.account_id
+JOIN demo.circles d ON d.circle_id = m.circle_id
+JOIN recommendations r ON r.circle_id = d.circle_id
+WHERE a.login = 'ilya' AND (d.slug, r.seed_key) IN (('coffee','bolshecoffee'),('weekend','erarta'))
+    AND EXISTS (SELECT FROM pending)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO demo.fixtures SELECT name FROM pending;

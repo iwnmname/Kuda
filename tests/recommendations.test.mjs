@@ -44,7 +44,7 @@ function forMember(circle) {
 }
 
 function content(places) {
-  return places.map(({ editable, removable, ...rest }) => rest);
+  return places.map(({ editable, removable, saved, ...rest }) => rest);
 }
 
 function client() {
@@ -150,7 +150,22 @@ test('make demo preserves personal circles and shares new places between two log
   const anya = client();
   assert.equal((await ilya('/login', 200, { login: 'ilya', password: 'IlyaDemo2026' })).name, 'Илья');
   assert.equal((await anya('/login', 200, { login: 'anya_demo', password: 'KudaDemo2026' })).name, 'Аня');
-  const circles = await ilya('/circles', 200);
+  const all = await ilya('/circles', 200);
+  const circles = all.filter(c => c.kind === 'circle');
+  const personalList = all.find(c => c.kind === 'private');
+  assert.equal(personalList.name, 'Вечер у воды');
+  const ownPlaces = '/circles/' + personalList.id + '/places';
+  assert.equal((await ilya(ownPlaces, 200)).length, 2);
+  await anya(ownPlaces, 404);
+  const feed = await ilya('/library/feed', 200);
+  assert.equal(feed.length, 2);
+  assert.ok(feed.every(p => p.author === 'Катя'));
+  const saved = await ilya('/library/saved', 200);
+  assert.equal(saved.length, 2);
+  assert.equal((await ilya('/library/map', 200)).length, 13);
+  assert.equal((await ilya('/authors', 200)).length, 2);
+  await ilya('/authors/' + feed[0].authorId + '/follow', 200, { following: false });
+  await ilya('/places/' + saved[0].id + '/save', 200, { saved: false });
   assert.deepEqual(circles.map(c => c.name).sort(), ['Кофейни Питера', 'Куда сходить в Питере']);
   assert.deepEqual(await anya('/circles', 200), circles.map(forMember));
   await anya('/circles/' + personal.id + '/places', 404);
@@ -170,6 +185,11 @@ test('make demo preserves personal circles and shares new places between two log
   const added = await ilya(path, 201, { name: 'Тест', address: 'Центр', comment: 'Новый совет' }, randomUUID());
   places.unshift(added);
   assert.deepEqual(content(await anya(path, 200)), content(places));
+  demo();
+  assert.deepEqual(await ilya('/circles', 200), all);
+  assert.deepEqual(await ilya('/library/feed', 200), []);
+  assert.equal((await ilya('/library/saved', 200)).length, 1);
+  await ilya('/circles/' + personalList.id + '/delete', 200, {});
   demo();
   assert.deepEqual(await ilya('/circles', 200), circles);
   for (const [url, expected] of snapshots) assert.deepEqual(content(await anya(url, 200)), content(expected));

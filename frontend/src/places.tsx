@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
 import { api, APIError, errorMessage, type Account, type Author, type Circle, type Library, type MapConfig,
   type Place, type PlaceDraft, type Publication } from './api';
 import { HeroArt } from './graphics';
@@ -37,12 +37,22 @@ export function CirclePage({ circle, library, authorID, user }: Props) {
   const group = circle?.kind === 'circle';
   const title = circle?.name || (library && titles[library][0]) || publication?.author.name;
 
-  async function loadPlaces() {
-    setLoading(true);
-    setSaved(false);
-    setListError('');
+  const revision = useRef(0);
+  async function loadPlaces(quiet = false) {
+    const current = ++revision.current;
+    if (!quiet) {
+      setLoading(true);
+      setSaved(false);
+      setListError('');
+    }
     try {
-      if (circle) setPlaces(await api.places(circle.id));
+      if (circle) {
+        const next = await api.places(circle.id);
+        if (current !== revision.current) return;
+        // Keeping the same array also preserves the current map position.
+        setPlaces(previous => quiet && JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+        setListError('');
+      }
       else if (library) setPlaces(await api.library(library));
       else if (authorID) {
         const page = await api.author(authorID);
@@ -50,6 +60,7 @@ export function CirclePage({ circle, library, authorID, user }: Props) {
         setPlaces(page.places);
       }
     } catch (failure) {
+      if (current !== revision.current) return;
       if (failure instanceof APIError && [401,404].includes(failure.status)) {
         setPublication(undefined);
         setPlaces(undefined);
@@ -58,7 +69,7 @@ export function CirclePage({ circle, library, authorID, user }: Props) {
       }
       setListError(errorMessage(failure));
     } finally {
-      setLoading(false);
+      if (!quiet && current === revision.current) setLoading(false);
     }
   }
 
@@ -71,6 +82,21 @@ export function CirclePage({ circle, library, authorID, user }: Props) {
       }
     }
   }, [circle, library, authorID, user]);
+
+  const refreshCircle = useEffectEvent(() => {
+    if (!document.hidden && !loading && !submitting && !dialog.current?.open) void loadPlaces(true);
+  });
+
+  useEffect(() => {
+    if (!group) return;
+    const timer = window.setInterval(refreshCircle, 8000);
+    document.addEventListener('visibilitychange', refreshCircle);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshCircle);
+      revision.current++;
+    };
+  }, [group]);
 
   useEffect(() => { if (title) document.title = title + ' · Kuda'; }, [title]);
 
@@ -98,6 +124,8 @@ export function CirclePage({ circle, library, authorID, user }: Props) {
         lastRequest.current = { payload, key: crypto.randomUUID() };
       }
       const place = await api.createPlace(circle.id, input, lastRequest.current.key);
+      revision.current++;
+      setLoading(false);
       setPlaces(current => [place, ...(current || []).filter(item => item.id !== place.id)]);
       setSelection(place.id);
       setDraft(emptyDraft);
@@ -145,11 +173,11 @@ export function CirclePage({ circle, library, authorID, user }: Props) {
     </section>}
     {saved && <p role="status">Место сохранено</p>}
     {loading && <p role="status">Загружаем места…</p>}
-    {listError && <p className="notice" role="alert">{listError} <button className="action" disabled={loading} onClick={loadPlaces}>Повторить загрузку</button></p>}
+    {listError && <p className="notice" role="alert">{listError} <button className="action" disabled={loading} onClick={() => loadPlaces()}>Повторить загрузку</button></p>}
     {config && !config.mapKey && <p>Карта 2ГИС не подключена. Места доступны в списке.</p>}
     {library && places?.length === 0 && <p>{titles[library][1]}</p>}
     {places && <Browse key={selection} places={places} user={user} mapKey={config?.mapKey} center={center}
-      contextual={!circle} onRefresh={loadPlaces} loading={loading} selection={selection} />}
+      contextual={!circle} onRefresh={() => loadPlaces()} loading={loading} selection={selection} />}
     <dialog ref={dialog} id="place-dialog" aria-labelledby="dialog-title" onCancel={event => { if (submitting) event.preventDefault(); }}>
       <div className="dialog-head"><h2 id="dialog-title">Новое место</h2><button className="close-button" disabled={submitting} aria-label="Закрыть форму" onClick={() => dialog.current?.close()}>×</button></div>
       <form className="place-form" onSubmit={savePlace}>
