@@ -1,5 +1,9 @@
 # Kuda
 
+[![Backend](https://github.com/iwnmname/Kuda/actions/workflows/backend.yml/badge.svg?branch=main&event=push)](https://github.com/iwnmname/Kuda/actions/workflows/backend.yml)
+[![Frontend](https://github.com/iwnmname/Kuda/actions/workflows/frontend.yml/badge.svg?branch=main&event=push)](https://github.com/iwnmname/Kuda/actions/workflows/frontend.yml)
+[![API](https://github.com/iwnmname/Kuda/actions/workflows/api.yml/badge.svg?branch=main&event=push)](https://github.com/iwnmname/Kuda/actions/workflows/api.yml)
+
 **Рекомендации мест от людей, которым доверяешь.**
 
 Проект сервиса для сохранения и обмена любимыми местами в закрытых кругах.
