@@ -1,0 +1,12 @@
+http://{$DOMAIN} {
+	redir https://{$DOMAIN}:{$HTTPS_PORT}{uri} permanent
+}
+
+https://{$DOMAIN} {
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+	}
+	reverse_proxy frontend:80
+}

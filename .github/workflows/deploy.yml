@@ -1,0 +1,84 @@
+name: Deploy
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kuda-production
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.KUDA_AUTO_DEPLOY == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Wait for Backend, Frontend and API on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in {1..70}; do
+            runs=$(gh run list -R "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --branch main --event push \
+              --json workflowName,status,conclusion --limit 50)
+            status=$(jq -r '
+              map(select(.workflowName == "Backend" or .workflowName == "Frontend" or .workflowName == "API"))
+              | unique_by(.workflowName)
+              | if length != 3 or any(.status != "completed") then "waiting"
+                elif all(.conclusion == "success") then "passed" else "failed" end
+            ' <<< "$runs")
+            case "$status" in
+              passed) exit 0 ;;
+              failed) echo "CI did not pass"; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "Missing or unfinished CI runs"
+          exit 1
+
+  release:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and publish both images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          images="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build -t "$images/backend:$GITHUB_SHA" .
+          docker build -t "$images/frontend:$GITHUB_SHA" frontend
+          docker push "$images/backend:$GITHUB_SHA"
+          docker push "$images/frontend:$GITHUB_SHA"
+      - name: Deploy on the VPS
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USERNAME: ${{ secrets.DEPLOY_USER }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          umask 077
+          sshdir=$(mktemp -d)
+          trap 'rm -f "$sshdir/key" "$sshdir/known_hosts"; rmdir "$sshdir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$sshdir/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$sshdir/known_hosts"
+          git archive HEAD compose.prod.yaml deploy | ssh -i "$sshdir/key" -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$sshdir/known_hosts" \
+            -- "$USERNAME@$HOST" "cd ~/kuda && tar -xf - && deploy/kuda release $GITHUB_SHA"

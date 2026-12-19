@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+umask 077
+
+fail() { echo "$*" >&2; exit 1; }
+
+if [[ ${1:-} == init ]]; then
+    [[ ! -e .env.prod ]] || fail ".env.prod already exists"
+    admin_password=$(openssl rand -hex 32)
+    db_password=$(openssl rand -hex 32)
+    set -C
+    {
+        cat deploy/env.example
+        printf 'KUDA_ADMIN_PASSWORD=%s\nKUDA_DB_PASSWORD=%s\n' "$admin_password" "$db_password"
+    } > .env.prod
+    echo 'Created .env.prod'
+    exit
+fi
+
+[[ -f .env.prod ]] || fail "Run deploy/kuda init first"
+# Read only the generated key=value format, without evaluating shell expressions.
+while IFS='=' read -r key value || [[ -n "$key" ]]; do
+    case "$key" in
+        KUDA_DOMAIN|KUDA_BIND|KUDA_HTTP_PORT|KUDA_HTTPS_PORT|KUDA_IMAGES|KUDA_DB_PASSWORD|KUDA_ADMIN_PASSWORD)
+            export "$key=$value" ;;
+        ''|'#'*) ;;
+        *) fail "Unexpected setting in .env.prod" ;;
+    esac
+done < .env.prod
+
+mkdir -p .kuda/backups
+export KUDA_TAG=initial
+if [[ -f .kuda/current ]]; then
+    KUDA_TAG=$(cat .kuda/current)
+fi
+
+dc() {
+    docker compose -p kuda-prod --env-file .env.prod -f compose.prod.yaml "$@"
+}
+
+backup() {
+    local file
+    file=".kuda/backups/$(date -u +%Y%m%dT%H%M%SZ)-$$.dump"
+    dc exec -T db pg_dump -U postgres -d kuda -Fc > "$file.partial"
+    dc exec -T db pg_restore --list < "$file.partial" >/dev/null
+    mv "$file.partial" "$file"
+    echo "Backup: $file"
+}
+
+check() {
+    local origin="https://$KUDA_DOMAIN:$KUDA_HTTPS_PORT"
+    local args=(--silent --fail --max-time 5 --noproxy '*' --resolve "$KUDA_DOMAIN:$KUDA_HTTPS_PORT:127.0.0.1")
+    if [[ $KUDA_DOMAIN == *.localhost ]]; then
+        dc exec -T caddy cat /data/caddy/pki/authorities/local/root.crt > .kuda/ca.crt || return 1
+        args+=(--cacert .kuda/ca.crt)
+    fi
+    local health index
+    health=$(curl "${args[@]}" "$origin/api/health") || return 1
+    index=$(curl "${args[@]}" "$origin/") || return 1
+    [[ $health == *'"database":"ok"'* && $index == *'id="root"'* ]] || return 1
+    echo "Healthy: $origin ($KUDA_TAG)"
+}
+
+activate() {
+    dc up -d --no-deps app frontend caddy || return 1
+    dc exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile || return 1
+    for _ in {1..30}; do
+        if check; then return 0; fi
+        sleep 2
+    done
+    echo "HTTPS check failed for $KUDA_TAG" >&2
+    return 1
+}
+
+case ${1:-} in
+    check) check; exit ;;
+    backup) backup; exit ;;
+    status) dc ps -a; exit ;;
+    stop) dc down; exit ;;
+    restore)
+        [[ -f ${2:-} ]] || fail "Usage: deploy/kuda restore PATH.dump"
+        name="restore_$(date -u +%Y%m%d_%H%M%S)"
+        dc exec -T db createdb -U postgres -O kuda "$name"
+        dc exec -T db pg_restore -U postgres -d "$name" --single-transaction --no-owner --role=kuda < "$2"
+        echo "Restored into separate database: $name"
+        exit ;;
+    local|release|rollback) ;;
+    *) fail "Usage: deploy/kuda init|local|release SHA|rollback|check|status|backup|restore FILE|stop" ;;
+esac
+
+mkdir .kuda/deploy.lock 2>/dev/null || fail "Another deployment is in progress"
+trap 'rmdir .kuda/deploy.lock' EXIT
+old=$KUDA_TAG
+case $1 in
+    local)
+        [[ $KUDA_BIND == 127.0.0.1 && $KUDA_DOMAIN == *.localhost ]] || fail "Local builds require loopback and a .localhost domain"
+        KUDA_TAG="local-$(date -u +%Y%m%d%H%M%S)-$$"
+        docker build -t "$KUDA_IMAGES/backend:$KUDA_TAG" .
+        docker build -t "$KUDA_IMAGES/frontend:$KUDA_TAG" frontend ;;
+    release)
+        [[ ${2:-} =~ ^[0-9a-f]{40}$ ]] || fail "Expected a full Git commit SHA"
+        KUDA_TAG=$2
+        docker pull "$KUDA_IMAGES/backend:$KUDA_TAG"
+        docker pull "$KUDA_IMAGES/frontend:$KUDA_TAG" ;;
+    rollback)
+        [[ -f .kuda/previous ]] || fail "No previous release"
+        KUDA_TAG=$(cat .kuda/previous) ;;
+esac
+
+dc up -d --wait db
+if [[ $old != initial ]]; then backup; fi
+if [[ $1 != rollback ]]; then
+    dc run --rm --no-deps migrate
+fi
+if ! activate; then
+    if [[ $old != initial && $old != "$KUDA_TAG" ]]; then
+        echo "Reverting application images to $old" >&2
+        KUDA_TAG=$old
+        activate || fail "Rollback failed. Inspect docker compose logs."
+    fi
+    exit 1
+fi
+if [[ $old != initial && $old != "$KUDA_TAG" ]]; then
+    echo "$old" > .kuda/previous
+fi
+echo "$KUDA_TAG" > .kuda/current

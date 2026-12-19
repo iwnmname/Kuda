@@ -1,0 +1,81 @@
+name: kuda-prod
+
+x-backend: &backend
+  image: ${KUDA_IMAGES:?Set KUDA_IMAGES}/backend:${KUDA_TAG:?Use deploy/kuda}
+  pull_policy: never
+  environment:
+    PGHOST: db
+    PGDATABASE: kuda
+    PGUSER: kuda
+    PGPASSWORD: ${KUDA_DB_PASSWORD:?Run deploy/kuda init}
+    PGSSLMODE: disable
+    COOKIE_SECURE: "true"
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kuda
+      POSTGRES_PASSWORD: ${KUDA_ADMIN_PASSWORD:?Run deploy/kuda init}
+      KUDA_DB_PASSWORD: ${KUDA_DB_PASSWORD:?Run deploy/kuda init}
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deploy/init.sql:/docker-entrypoint-initdb.d/01-kuda.sql:ro
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "kuda"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    <<: *backend
+    command: ["migrate"]
+    networks: [data]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    <<: *backend
+    restart: unless-stopped
+    networks: [data, api]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  frontend:
+    image: ${KUDA_IMAGES:?Set KUDA_IMAGES}/frontend:${KUDA_TAG:?Use deploy/kuda}
+    pull_policy: never
+    restart: unless-stopped
+    networks: [api, default]
+    depends_on: [app]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [frontend]
+    environment:
+      DOMAIN: ${KUDA_DOMAIN:?Set KUDA_DOMAIN}
+      HTTPS_PORT: ${KUDA_HTTPS_PORT:?Set KUDA_HTTPS_PORT}
+    ports:
+      - "${KUDA_BIND:-127.0.0.1}:${KUDA_HTTP_PORT}:80"
+      - "${KUDA_BIND:-127.0.0.1}:${KUDA_HTTPS_PORT}:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+networks:
+  data:
+    internal: true
+  api:
+    internal: true
+
+volumes:
+  postgres_data:
+  caddy_data:
+  caddy_config:

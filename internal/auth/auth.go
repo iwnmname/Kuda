@@ -2,6 +2,7 @@ package auth
 
 import (
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/alexedwards/argon2id"
@@ -20,6 +21,7 @@ func NewSessions(pool *pgxpool.Pool) (*scs.SessionManager, func()) {
 	sessions.Lifetime = 7 * 24 * time.Hour
 	sessions.Cookie.Name = "kuda_session"
 	sessions.Cookie.HttpOnly = true
+	sessions.Cookie.Secure = os.Getenv("COOKIE_SECURE") == "true"
 	sessions.Cookie.SameSite = http.SameSiteLaxMode
 	return sessions, store.StopCleanup
 }
