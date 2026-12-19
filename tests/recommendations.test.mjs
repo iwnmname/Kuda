@@ -5,13 +5,23 @@ import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const project = 'kuda-test-' + randomUUID();
+const root = new URL('../', import.meta.url);
+const env = { ...process.env, COMPOSE_PROJECT_NAME: project, APP_PORT: '0', TWOGIS_MAP_KEY: '', TWOGIS_SEARCH_KEY: '' };
 function compose(...args) {
   return execFileSync('docker', ['compose', '-f', 'compose.yaml', '-p', project, ...args], {
-    cwd: new URL('../', import.meta.url),
-    env: { ...process.env, APP_PORT: '0', TWOGIS_MAP_KEY: '', TWOGIS_SEARCH_KEY: '' },
+    cwd: root, env,
     encoding: 'utf8',
     stdio: 'pipe',
   }).trim();
+}
+
+function demo() {
+  try {
+    execFileSync('make', ['demo'], { cwd: root, env, stdio: 'pipe' });
+  } finally {
+    // Compose can reassign the ephemeral port even when the seed rejects a login.
+    base = 'http://' + compose('port', 'frontend', '80') + '/api';
+  }
 }
 
 let base;
@@ -32,7 +42,7 @@ async function start(...args) {
 function client() {
   let cookie = '';
   return async (path, status, body, key) => {
-    const headers = { cookie, 'Content-Type': 'application/json' };
+    const headers = { cookie, 'Content-Type': 'application/json', Connection: 'close' };
     if (key) headers['Idempotency-Key'] = key;
     const method = body === undefined ? 'GET' : 'POST';
     const response = await fetch(base + path, {
@@ -118,4 +128,53 @@ test('circle recommendations survive container recreation', async t => {
   assert.deepEqual(await friend(places, 200), [second, first]);
   assert.deepEqual(await owner(privatePlaces, 200), []);
   await friend(privatePlaces, 404);
+});
+
+test('make demo preserves personal circles and shares new places between two logins', async t => {
+  t.after(() => compose('down', '--volumes', '--rmi', 'local'));
+  await start('--build');
+  const visitor = client();
+  await visitor('/signup', 200, { name: 'Ира', login: 'ira', password: randomUUID() });
+  const personal = await visitor('/circles', 201, { name: 'Кофейни Питера' });
+
+  demo();
+  const ilya = client();
+  const anya = client();
+  assert.equal((await ilya('/login', 200, { login: 'ilya', password: 'IlyaDemo2026' })).name, 'Илья');
+  assert.equal((await anya('/login', 200, { login: 'anya_demo', password: 'KudaDemo2026' })).name, 'Аня');
+  const circles = await ilya('/circles', 200);
+  assert.deepEqual(circles.map(c => c.name).sort(), ['Кофейни Питера', 'Куда сходить в Питере']);
+  assert.deepEqual(await anya('/circles', 200), circles);
+  await anya('/circles/' + personal.id + '/places', 404);
+  assert.deepEqual(await visitor('/circles', 200), [personal]);
+  assert.deepEqual(await visitor('/circles/' + personal.id + '/places', 200), []);
+
+  const snapshots = new Map();
+  for (const circle of circles) {
+    const path = '/circles/' + circle.id + '/places';
+    const places = await ilya(path, 200);
+    assert.equal(places.length, circle.name === 'Кофейни Питера' ? 4 : 5);
+    assert.ok(places.every(p => p.latitude > 59 && p.latitude < 60 && p.longitude > 30 && p.longitude < 31));
+    assert.deepEqual(await anya(path, 200), places);
+    snapshots.set(path, places);
+  }
+  const [path, places] = snapshots.entries().next().value;
+  const added = await ilya(path, 201, { name: 'Тест', address: 'Центр', comment: 'Новый совет' }, randomUUID());
+  places.unshift(added);
+  assert.deepEqual(await anya(path, 200), places);
+  demo();
+  assert.deepEqual(await ilya('/circles', 200), circles);
+  for (const [url, expected] of snapshots) assert.deepEqual(await anya(url, 200), expected);
+});
+
+test('make demo refuses to take over an existing login', async t => {
+  t.after(() => compose('down', '--volumes', '--rmi', 'local'));
+  await start('--build');
+  const user = client();
+  const credentials = { login: 'ilya', password: randomUUID() };
+  await user('/signup', 200, { name: 'Илья', ...credentials });
+  assert.throws(demo, /Логин ilya уже занят/);
+  await user('/login', 200, credentials);
+  assert.deepEqual(await user('/circles', 200), []);
+  await client()('/login', 401, { login: 'anya_demo', password: 'KudaDemo2026' });
 });
