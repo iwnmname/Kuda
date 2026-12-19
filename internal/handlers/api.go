@@ -7,6 +7,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"os"
 	"regexp"
 	"time"
 
@@ -18,14 +19,21 @@ import (
 )
 
 type api struct {
-	queries  *db.Queries
-	sessions *scs.SessionManager
+	mapKey    string
+	searchKey string
+	queries   *db.Queries
+	sessions  *scs.SessionManager
 }
 
 func New(pool *pgxpool.Pool) (http.Handler, func()) {
 	sessions, cleanup := auth.NewSessions(pool)
 	sessions.ErrorFunc = func(w http.ResponseWriter, r *http.Request, err error) { databaseError(w, err) }
-	a := &api{queries: db.New(pool), sessions: sessions}
+	a := &api{
+		queries:   db.New(pool),
+		sessions:  sessions,
+		mapKey:    os.Getenv("TWOGIS_MAP_KEY"),
+		searchKey: os.Getenv("TWOGIS_SEARCH_KEY"),
+	}
 	router := chi.NewRouter()
 	router.Use(http.NewCrossOriginProtection().Handler)
 	router.Route("/api", func(r chi.Router) {
@@ -46,6 +54,8 @@ func New(pool *pgxpool.Pool) (http.Handler, func()) {
 			r.Get("/me", a.withAccount(func(w http.ResponseWriter, r *http.Request, user db.CurrentAccountRow) {
 				sendJSON(w, 200, user)
 			}))
+			r.Get("/2gis", a.withAccount(a.mapConfig))
+			r.Post("/2gis/suggest", a.withAccount(a.suggest))
 			r.Get("/circles", a.withAccount(a.listCircles))
 			r.Post("/circles", a.withAccount(a.createCircle))
 			r.Get("/invitations/{token}", a.withAccount(a.invitation))

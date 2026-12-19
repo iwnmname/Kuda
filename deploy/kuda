@@ -22,7 +22,7 @@ fi
 # Read only the generated key=value format, without evaluating shell expressions.
 while IFS='=' read -r key value || [[ -n "$key" ]]; do
     case "$key" in
-        KUDA_DOMAIN|KUDA_BIND|KUDA_HTTP_PORT|KUDA_HTTPS_PORT|KUDA_IMAGES|KUDA_DB_PASSWORD|KUDA_ADMIN_PASSWORD)
+        KUDA_DOMAIN|KUDA_BIND|KUDA_HTTP_PORT|KUDA_HTTPS_PORT|KUDA_IMAGES|KUDA_DB_PASSWORD|KUDA_ADMIN_PASSWORD|TWOGIS_MAP_KEY|TWOGIS_SEARCH_KEY)
             export "$key=$value" ;;
         ''|'#'*) ;;
         *) fail "Unexpected setting in .env.prod" ;;
