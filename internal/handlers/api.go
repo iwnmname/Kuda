@@ -19,20 +19,22 @@ import (
 )
 
 type api struct {
-	mapKey    string
-	searchKey string
-	queries   *db.Queries
-	sessions  *scs.SessionManager
+	mapKey        string
+	searchKey     string
+	browserSearch bool
+	queries       *db.Queries
+	sessions      *scs.SessionManager
 }
 
 func New(pool *pgxpool.Pool) (http.Handler, func()) {
 	sessions, cleanup := auth.NewSessions(pool)
 	sessions.ErrorFunc = func(w http.ResponseWriter, r *http.Request, err error) { databaseError(w, err) }
 	a := &api{
-		queries:   db.New(pool),
-		sessions:  sessions,
-		mapKey:    os.Getenv("TWOGIS_MAP_KEY"),
-		searchKey: os.Getenv("TWOGIS_SEARCH_KEY"),
+		queries:       db.New(pool),
+		sessions:      sessions,
+		mapKey:        os.Getenv("TWOGIS_MAP_KEY"),
+		searchKey:     os.Getenv("TWOGIS_SEARCH_KEY"),
+		browserSearch: os.Getenv("TWOGIS_BROWSER_SEARCH") == "true",
 	}
 	router := chi.NewRouter()
 	router.Use(http.NewCrossOriginProtection().Handler)

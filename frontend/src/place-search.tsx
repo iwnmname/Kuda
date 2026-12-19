@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { api, type PlaceDraft, type Point, type Suggestion } from './api';
+import { api, type MapConfig, type PlaceDraft, type Point, type Suggestion } from './api';
+import { suggestBranches } from './suggest';
 
 type Props = {
-  enabled: boolean;
+  config?: MapConfig;
   center: RefObject<Point>;
   draft: PlaceDraft;
   onChange: (draft: PlaceDraft) => void;
   submitting: boolean;
 };
 
-export function PlaceSearch({ enabled, center, draft, onChange, submitting }: Props) {
+export function PlaceSearch({ config, center, draft, onChange, submitting }: Props) {
+  const enabled = config?.search;
+  const browserKey = config?.browserSearch ? config.mapKey : '';
   const [focused, setFocused] = useState(false);
   const [items, setItems] = useState<Suggestion[]>([]);
   const [index, setIndex] = useState(-1);
@@ -27,7 +30,10 @@ export function PlaceSearch({ enabled, center, draft, onChange, submitting }: Pr
     const timer = setTimeout(async () => {
       setStatus('Ищем в 2ГИС…');
       try {
-        const results = await api.suggest(query, center.current, AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]));
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
+        const results = browserKey
+          ? await suggestBranches(browserKey, query, center.current, signal)
+          : await api.suggest(query, center.current, signal);
         if (controller.signal.aborted) return;
         setItems(results);
         setStatus(results.length ? '' : 'Не нашли заведение. Уточните город или введите адрес вручную.');
@@ -39,7 +45,7 @@ export function PlaceSearch({ enabled, center, draft, onChange, submitting }: Pr
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, center]);
+  }, [query, center, browserKey]);
 
   useEffect(() => {
     list.current?.children[index]?.scrollIntoView({ block: 'nearest' });
@@ -51,6 +57,7 @@ export function PlaceSearch({ enabled, center, draft, onChange, submitting }: Pr
   }
 
   let hint = 'Введите от трёх символов и выберите заведение из подсказок 2ГИС.';
+  if (browserKey) hint = 'Когда вы введёте три символа, браузер отправит запрос и центр карты в 2ГИС.';
   if (!enabled || draft.address) hint = 'Сохраним в списке без отметки на карте.';
   if (located) hint = 'Место на карте 2ГИС';
 

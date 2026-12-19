@@ -55,6 +55,7 @@ services:
       <<: *database
       TWOGIS_MAP_KEY: ${TWOGIS_MAP_KEY:-}
       TWOGIS_SEARCH_KEY: ${TWOGIS_SEARCH_KEY:-}
+      TWOGIS_BROWSER_SEARCH: ${TWOGIS_BROWSER_SEARCH:-false}
     depends_on:
       migrate:
         condition: service_completed_successfully

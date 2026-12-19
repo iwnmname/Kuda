@@ -33,6 +33,7 @@ services:
       PORT: 3000
       TWOGIS_MAP_KEY: ${TWOGIS_MAP_KEY:-}
       TWOGIS_SEARCH_KEY: ${TWOGIS_SEARCH_KEY:-}
+      TWOGIS_BROWSER_SEARCH: ${TWOGIS_BROWSER_SEARCH:-false}
 
   frontend:
     build: ./frontend

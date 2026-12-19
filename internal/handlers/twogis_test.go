@@ -1,8 +1,11 @@
 package handlers
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/iwnmname/Kuda/internal/db"
 )
 
 func TestParseSuggestions(t *testing.T) {
@@ -34,6 +37,25 @@ func TestSuggestErrors(t *testing.T) {
 	for _, input := range []string{`{"meta":{"code":403}}`, `{}`, `not JSON`} {
 		if _, err := parseSuggestions(strings.NewReader(input)); err == nil {
 			t.Errorf("expected error for %s", input)
+		}
+	}
+}
+
+func TestMapConfig(t *testing.T) {
+	for _, tc := range []struct {
+		api  api
+		want string
+	}{
+		{api{mapKey: "map", searchKey: "secret"}, `{"mapKey":"map","search":true}`},
+		{api{mapKey: "map"}, `{"mapKey":"map","search":false}`},
+		{api{browserSearch: true, searchKey: "secret"}, `{"mapKey":"","search":true}`},
+		{api{browserSearch: true, mapKey: "map"}, `{"browserSearch":true,"mapKey":"map","search":true}`},
+		{api{browserSearch: true, mapKey: "map", searchKey: "secret"}, `{"browserSearch":true,"mapKey":"map","search":true}`},
+	} {
+		w := httptest.NewRecorder()
+		tc.api.mapConfig(w, nil, db.CurrentAccountRow{})
+		if got := strings.TrimSpace(w.Body.String()); got != tc.want {
+			t.Errorf("map config: got %s, want %s", got, tc.want)
 		}
 	}
 }
