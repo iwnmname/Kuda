@@ -9,6 +9,7 @@ RUN CGO_ENABLED=0 go build -trimpath -o /kuda ./cmd/server
 
 FROM scratch
 WORKDIR /app
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /kuda /app/kuda
 USER 65532:65532
 EXPOSE 3000

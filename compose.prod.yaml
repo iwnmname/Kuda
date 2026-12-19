@@ -3,7 +3,7 @@ name: kuda-prod
 x-backend: &backend
   image: ${KUDA_IMAGES:?Set KUDA_IMAGES}/backend:${KUDA_TAG:?Use deploy/kuda}
   pull_policy: never
-  environment:
+  environment: &database
     PGHOST: db
     PGDATABASE: kuda
     PGUSER: kuda
@@ -42,7 +42,11 @@ services:
   app:
     <<: *backend
     restart: unless-stopped
-    networks: [data, api]
+    networks: [data, api, search]
+    environment:
+      <<: *database
+      TWOGIS_MAP_KEY: ${TWOGIS_MAP_KEY:-}
+      TWOGIS_SEARCH_KEY: ${TWOGIS_SEARCH_KEY:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -70,6 +74,7 @@ services:
       - caddy_config:/config
 
 networks:
+  search: {}
   data:
     internal: true
   api:

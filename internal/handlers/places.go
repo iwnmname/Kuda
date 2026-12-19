@@ -13,6 +13,7 @@ import (
 )
 
 type placeInput struct {
+	coordinates
 	Name    string `json:"name"`
 	Address string `json:"address"`
 	Comment string `json:"comment"`
@@ -47,6 +48,9 @@ func (a *api) createPlace(w http.ResponseWriter, r *http.Request, user db.Curren
 	input.Address = strings.TrimSpace(input.Address)
 	input.Comment = strings.TrimSpace(input.Comment)
 	switch {
+	case !input.coordinates.valid():
+		sendJSON(w, http.StatusBadRequest, "Проверьте координаты места.")
+		return
 	case !validPlaceText(input.Name, 60):
 		sendJSON(w, http.StatusBadRequest, "Введите название заведения от 1 до 60 символов.")
 		return
@@ -62,7 +66,7 @@ func (a *api) createPlace(w http.ResponseWriter, r *http.Request, user db.Curren
 	defer cancel()
 	p, err := a.queries.CreatePlace(ctx, db.CreatePlaceParams{
 		CircleID: id, RequestID: key, Name: input.Name, Address: input.Address,
-		Comment: input.Comment, AuthorName: user.Name,
+		Comment: input.Comment, AuthorName: user.Name, Latitude: input.Latitude, Longitude: input.Longitude,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		sendJSON(w, http.StatusConflict, "Не удалось добавить место. Обновите список круга.")

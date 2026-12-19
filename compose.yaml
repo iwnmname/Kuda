@@ -31,6 +31,8 @@ services:
     environment:
       <<: *database
       PORT: 3000
+      TWOGIS_MAP_KEY: ${TWOGIS_MAP_KEY:-}
+      TWOGIS_SEARCH_KEY: ${TWOGIS_SEARCH_KEY:-}
 
   frontend:
     build: ./frontend

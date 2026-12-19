@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, APIError, errorMessage, type Circle, type Place, type PlaceDraft } from './api';
-import { BaseMap, HeroArt } from './graphics';
+import { api, APIError, errorMessage, type Circle, type Place, type PlaceDraft, type MapConfig } from './api';
+import { HeroArt } from './graphics';
+import { PlaceSearch } from './place-search';
+import { PlacesMap, defaultCenter } from './places-map';
 
 const plurals = new Intl.PluralRules('ru');
-const emptyDraft = { name: '', address: '', comment: '' };
+const emptyDraft = { name: '', address: '', comment: '', latitude: null, longitude: null };
 
 export function CirclePage({ circle }: { circle: Circle }) {
   const [places, setPlaces] = useState<Place[]>();
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState('');
-  const [active, setActive] = useState<number>();
+  const [active, setActive] = useState<Place>();
+  const [config, setConfig] = useState<MapConfig>();
+  const center = useRef(defaultCenter);
   const [saved, setSaved] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [copyStatus, setCopyStatus] = useState('');
@@ -41,12 +45,14 @@ export function CirclePage({ circle }: { circle: Circle }) {
   useEffect(() => {
     document.title = circle.name + ' · Kuda';
     void loadPlaces();
+    api.mapConfig().then(setConfig).catch(() => setConfig({ mapKey: '', search: false }));
   }, [circle.id, circle.name]);
 
   async function savePlace(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting) return;
     const input = {
+      ...draft,
       name: draft.name.trim(),
       address: draft.address.trim(),
       comment: draft.comment.trim(),
@@ -67,7 +73,7 @@ export function CirclePage({ circle }: { circle: Circle }) {
       }
       const place = await api.createPlace(circle.id, input, lastRequest.current.key);
       setPlaces(current => [place, ...(current || []).filter(item => item.id !== place.id)]);
-      setActive(place.id);
+      setActive(place);
       setDraft(emptyDraft);
       lastRequest.current = null;
       dialog.current?.close();
@@ -132,7 +138,7 @@ export function CirclePage({ circle }: { circle: Circle }) {
         {listError && <p className="notice" role="alert">{places && 'Не удалось обновить список. '}{listError}</p>}
         {!loading && !listError && places?.length === 0 && <p id="list-status">Здесь пока нет мест. Добавьте первую рекомендацию.</p>}
         <div className="place-list">
-          {places?.map((place, index) => <article id={`place-${place.id}`} className={`place-card${active === place.id ? ' is-active' : ''}`} key={place.id}>
+          {places?.map((place, index) => <article id={`place-${place.id}`} className={`place-card${active?.id === place.id ? ' is-active' : ''}`} key={place.id}>
             <span className="place-number">{String(index + 1).padStart(2, '0')}</span>
             <div>
               <h3>{place.name}</h3>
@@ -141,31 +147,24 @@ export function CirclePage({ circle }: { circle: Circle }) {
               <p className="place-comment">«{place.comment}»</p>
               <div className="place-author"><span className="author-dot" aria-hidden="true">{Array.from(place.author)[0]?.toUpperCase()}</span>Советует {place.author}</div>
             </div>
-            <a className="map-link" aria-label={`Показать ${place.name} на схеме карты`} href={`#marker-${place.id}`} onClick={() => setActive(place.id)}>
+            {config?.mapKey && place.latitude !== null && <a className="map-link" aria-label={`Показать ${place.name} на карте`}
+              href="#map-section" onClick={() => setActive({ ...place })}>
               <svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M9 15.5s5.5-4 5.5-8.7a5.5 5.5 0 1 0-11 0C3.5 11.5 9 15.5 9 15.5Z" stroke="currentColor"/><circle cx="9" cy="6.8" r="1.8" stroke="currentColor"/></svg>
-            </a>
+            </a>}
           </article>)}
         </div>
       </section>
       <section className="panel map-panel" id="map-section" aria-labelledby="map-title">
-        <div className="panel-heading map-heading"><div><h2 id="map-title">Места на карте</h2><p>Выберите отметку, чтобы увидеть рекомендацию</p></div></div>
-        <div className="map" role="group" aria-label="Схема мест круга">
-          <BaseMap />
-          {places?.map((place, index) => <a id={`marker-${place.id}`} key={place.id} href={`#place-${place.id}`}
-            className={`map-marker${active === place.id ? ' is-active' : ''}`}
-            style={{ left: place.x + '%', top: place.y + '%' }} onClick={() => setActive(place.id)}
-            aria-label={`${index + 1}. ${place.name}, ${place.address}. Показать рекомендацию`}>
-            <svg viewBox="0 0 34 42" fill="none" aria-hidden="true"><path d="M17 1.5C8.45 1.5 1.5 8.45 1.5 17c0 11.15 15.5 23.5 15.5 23.5S32.5 28.15 32.5 17C32.5 8.45 25.55 1.5 17 1.5Z" fill="#376B4D" stroke="#fff" strokeWidth="2"/></svg><span>{index + 1}</span>
-          </a>)}
-        </div>
-        <div className="map-footer">Это схема. Отметки не привязаны к реальным адресам.</div>
+        <div className="panel-heading map-heading"><h2 id="map-title">Места на карте</h2></div>
+        {config?.mapKey && places
+          ? <PlacesMap mapKey={config.mapKey} places={places} active={active} onSelect={setActive} center={center} />
+          : <div className="map-footer">{config && !config.mapKey ? 'Карта 2ГИС не подключена.' : 'Ждём данные для карты…'}</div>}
       </section>
     </div>
     <dialog ref={dialog} id="place-dialog" aria-labelledby="dialog-title" onCancel={event => { if (submitting) event.preventDefault(); }}>
       <div className="dialog-head"><h2 id="dialog-title">Новое место в круге</h2><button className="close-button" disabled={submitting} aria-label="Закрыть форму" onClick={() => dialog.current?.close()}>×</button></div>
       <form className="place-form" onSubmit={savePlace}>
-        <label className="field"><span>Название заведения</span><input value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })} maxLength={60} readOnly={submitting} required /></label>
-        <label className="field"><span>Район или адрес</span><input value={draft.address} onChange={event => setDraft({ ...draft, address: event.target.value })} maxLength={80} readOnly={submitting} required /></label>
+        <PlaceSearch enabled={!!config?.search} draft={draft} onChange={setDraft} center={center} submitting={submitting} />
         <label className="field"><span>Почему советуете</span><textarea value={draft.comment} onChange={event => setDraft({ ...draft, comment: event.target.value })} maxLength={220} readOnly={submitting} required /></label>
         {formError && <p className="notice" role="alert">{formError}</p>}
         <div className="form-actions"><button type="button" className="secondary-button" disabled={submitting} onClick={() => dialog.current?.close()}>Отмена</button><button className="primary-button" disabled={submitting}>{submitting ? 'Сохраняем…' : 'Добавить в круг'}</button></div>

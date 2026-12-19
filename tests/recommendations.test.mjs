@@ -8,7 +8,7 @@ const project = 'kuda-test-' + randomUUID();
 function compose(...args) {
   return execFileSync('docker', ['compose', '-f', 'compose.yaml', '-p', project, ...args], {
     cwd: new URL('../', import.meta.url),
-    env: { ...process.env, APP_PORT: '0' },
+    env: { ...process.env, APP_PORT: '0', TWOGIS_MAP_KEY: '', TWOGIS_SEARCH_KEY: '' },
     encoding: 'utf8',
     stdio: 'pipe',
   }).trim();
@@ -61,6 +61,15 @@ test('circle recommendations survive container recreation', async t => {
   const draft = { name: 'Кофейня', address: 'Центр', comment: 'Попробуйте фильтр' };
   const key = randomUUID();
   await friend(places, 401);
+  await friend('/2gis', 401);
+  await friend('/2gis/suggest', 401, {});
+  assert.deepEqual(await owner('/2gis', 200), { mapKey: '', search: false });
+  const point = { latitude: 59.954552, longitude: 30.320638 };
+  await owner('/2gis/suggest', 400, { query: 'ко', ...point });
+  await owner('/2gis/suggest', 503, { query: 'кофе', ...point });
+  for (const invalid of [{ latitude: 1 }, { longitude: 1 }, { ...point, latitude: 91 }, { ...point, longitude: -181 }]) {
+    await owner(places, 400, { ...draft, ...invalid }, key);
+  }
   await friend('/signup', 200, { name: 'Саша', login: 'sasha', password: randomUUID() });
   assert.deepEqual(await friend('/invitations/' + circle.invite, 200), { name: circle.name });
   await friend(places, 404);
@@ -86,12 +95,20 @@ test('circle recommendations survive container recreation', async t => {
   assert.equal(first.address, draft.address);
   assert.equal(first.comment, draft.comment);
   assert.equal(first.author, 'Ира');
-  assert.ok(first.x >= 0 && first.x <= 100 && first.y >= 0 && first.y <= 100);
+  assert.equal(first.latitude, null);
+  assert.equal(first.longitude, null);
+  await owner(places, 409, { ...draft, ...point }, key);
   assert.deepEqual(await owner(places, 201, draft, key), first);
   await owner(places, 409, maxDraft, key);
   assert.deepEqual(await friend(places, 200), [first]);
   assert.deepEqual(await owner(privatePlaces, 200), []);
-  const second = await friend(places, 201, maxDraft, randomUUID());
+  const located = { ...maxDraft, ...point };
+  const secondKey = randomUUID();
+  const second = await friend(places, 201, located, secondKey);
+  assert.equal(second.latitude, point.latitude);
+  assert.equal(second.longitude, point.longitude);
+  assert.deepEqual(await friend(places, 201, located, secondKey), second);
+  await friend(places, 409, { ...located, longitude: 0 }, secondKey);
   assert.equal(second.author, 'Саша');
   for (const field of Object.keys(limits)) assert.equal(second[field], maxDraft[field]);
   assert.deepEqual(await owner(places, 200), [second, first]);
