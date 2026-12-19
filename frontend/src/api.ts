@@ -1,13 +1,20 @@
-export type Account = { id: number; name: string };
-export type Circle = { id: number; name: string; invitePath: string };
+export type Account = { id: number; name: string; bio: string; avatar: string };
+export type Author = Account & { following: boolean; publications: number };
+export type Member = Pick<Account, 'id' | 'name' | 'avatar'>;
+export type Circle = { id: number; name: string; invitePath: string; ownerId: number; kind: 'circle' | 'private' | 'public' };
+export type Library = 'map' | 'saved' | 'mine' | 'feed';
+export type Publication = { author: Account; collections: Pick<Circle, 'id' | 'name'>[]; places: Place[] };
 export type Point = { latitude: number; longitude: number };
-export type Suggestion = Point & { name: string; address: string };
+export type Suggestion = Point & { name: string; address: string; branchId: string };
 export type MapConfig = { mapKey: string; search: boolean };
 export type PlaceDraft = {
-  name: string; address: string; comment: string;
+  name: string; address: string; comment: string; branchId: string; category: string;
   latitude: number | null; longitude: number | null;
 };
-export type Place = PlaceDraft & { id: number; category: string; author: string };
+export type Place = PlaceDraft & {
+  id: number; author: string; authorId: number; avatar: string; source: string;
+  circleId: number; kind: Circle['kind']; posted: string; editable: boolean; removable: boolean; saved: boolean;
+};
 
 export class APIError extends Error {
   constructor(public status: number, message: string) {
@@ -42,7 +49,20 @@ export const api = {
     request<Account>(signup ? 'signup' : 'login', fields),
   logout: () => request<void>('logout', {}),
   circles: () => request<Circle[]>('circles'),
-  createCircle: (name: string) => request<Circle>('circles', { name }),
+  createCircle: (name: string, kind: 'circle' | 'private') => request<Circle>('circles', { name, kind }),
+  members: (id: number) => request<Member[]>(`circles/${id}/members`),
+  remove: (id: number, member: number) => request(`circles/${id}/remove/${member}`, {}),
+  revoke: (id: number) => request(`circles/${id}/revoke`, {}),
+  updateCollection: (id: number, name: string, kind: string) => request(`circles/${id}/edit`, { name, kind }),
+  deleteCollection: (id: number) => request(`circles/${id}/delete`, {}),
+  editPlace: (id: number, comment: string) => request(`places/${id}/edit`, { comment }),
+  deletePlace: (id: number) => request(`places/${id}/delete`, {}),
+  save: (id: number, saved: boolean) => request(`places/${id}/save`, { saved }),
+  profile: (name: string, bio: string, avatar: string) => request('me', { name, bio, avatar }),
+  authors: () => request<Author[]>('authors'),
+  author: (id: number) => request<Publication>(`authors/${id}`),
+  follow: (id: number, following: boolean) => request(`authors/${id}/follow`, { following }),
+  library: (scope: Library) => request<Place[]>('library/' + scope),
   invitation: (token: string) => request<{ name: string }>('invitations/' + encodeURIComponent(token)),
   join: (token: string) => request<Circle>('join', { token }),
   mapConfig: () => request<MapConfig>('2gis'),

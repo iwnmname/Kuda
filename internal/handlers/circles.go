@@ -18,7 +18,11 @@ type circle struct {
 }
 
 func withInvite(row db.ListCirclesRow) circle {
-	return circle{ListCirclesRow: row, InvitePath: "/#invite=" + row.Invite}
+	out := circle{ListCirclesRow: row}
+	if row.Invite != "" {
+		out.InvitePath = "/#invite=" + row.Invite
+	}
+	return out
 }
 
 func (a *api) listCircles(w http.ResponseWriter, r *http.Request, user db.CurrentAccountRow) {
@@ -35,7 +39,7 @@ func (a *api) listCircles(w http.ResponseWriter, r *http.Request, user db.Curren
 }
 
 func (a *api) createCircle(w http.ResponseWriter, r *http.Request, user db.CurrentAccountRow) {
-	var in struct{ Name string }
+	var in struct{ Name, Kind string }
 	if !readJSON(w, r, &in) {
 		return
 	}
@@ -44,7 +48,14 @@ func (a *api) createCircle(w http.ResponseWriter, r *http.Request, user db.Curre
 		sendJSON(w, 400, "Введите название круга до 80 символов.")
 		return
 	}
-	row, err := a.queries.CreateCircle(r.Context(), db.CreateCircleParams{Name: in.Name, AccountID: user.ID})
+	if in.Kind == "" {
+		in.Kind = "circle"
+	}
+	if in.Kind != "circle" && in.Kind != "private" {
+		sendJSON(w, 400, "Выберите тип подборки.")
+		return
+	}
+	row, err := a.queries.CreateCircle(r.Context(), db.CreateCircleParams{Name: in.Name, AccountID: user.ID, Kind: in.Kind})
 	if err != nil {
 		databaseError(w, err)
 		return

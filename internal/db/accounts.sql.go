@@ -10,19 +10,27 @@ import (
 )
 
 const accountByLogin = `-- name: AccountByLogin :one
-SELECT id, display_name AS name, password_hash FROM accounts WHERE login = $1
+SELECT id, display_name AS name, bio, avatar, password_hash FROM accounts WHERE login = $1
 `
 
 type AccountByLoginRow struct {
 	ID           int64  `json:"id"`
 	Name         string `json:"name"`
+	Bio          string `json:"bio"`
+	Avatar       string `json:"avatar"`
 	PasswordHash string `json:"passwordHash"`
 }
 
 func (q *Queries) AccountByLogin(ctx context.Context, login string) (AccountByLoginRow, error) {
 	row := q.db.QueryRow(ctx, accountByLogin, login)
 	var i AccountByLoginRow
-	err := row.Scan(&i.ID, &i.Name, &i.PasswordHash)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Bio,
+		&i.Avatar,
+		&i.PasswordHash,
+	)
 	return i, err
 }
 
@@ -30,7 +38,7 @@ const createAccount = `-- name: CreateAccount :one
 INSERT INTO accounts (login, display_name, password_hash)
 VALUES ($1, $2, $3)
 ON CONFLICT (login) DO NOTHING
-RETURNING id, display_name AS name
+RETURNING id, display_name AS name, bio, avatar
 `
 
 type CreateAccountParams struct {
@@ -40,29 +48,199 @@ type CreateAccountParams struct {
 }
 
 type CreateAccountRow struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Bio    string `json:"bio"`
+	Avatar string `json:"avatar"`
 }
 
 func (q *Queries) CreateAccount(ctx context.Context, arg CreateAccountParams) (CreateAccountRow, error) {
 	row := q.db.QueryRow(ctx, createAccount, arg.Login, arg.DisplayName, arg.PasswordHash)
 	var i CreateAccountRow
-	err := row.Scan(&i.ID, &i.Name)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Bio,
+		&i.Avatar,
+	)
 	return i, err
 }
 
 const currentAccount = `-- name: CurrentAccount :one
-SELECT id, display_name AS name FROM accounts WHERE id = $1
+SELECT id, display_name AS name, bio, avatar FROM accounts WHERE id = $1
 `
 
 type CurrentAccountRow struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Bio    string `json:"bio"`
+	Avatar string `json:"avatar"`
 }
 
 func (q *Queries) CurrentAccount(ctx context.Context, id int64) (CurrentAccountRow, error) {
 	row := q.db.QueryRow(ctx, currentAccount, id)
 	var i CurrentAccountRow
-	err := row.Scan(&i.ID, &i.Name)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Bio,
+		&i.Avatar,
+	)
 	return i, err
+}
+
+const follow = `-- name: Follow :execrows
+INSERT INTO follows (account_id, author_id)
+SELECT $1::bigint, $2::bigint
+WHERE $1 <> $2
+AND EXISTS (SELECT FROM circles c WHERE c.owner_id = $2 AND c.kind = 'public')
+ON CONFLICT (account_id, author_id) DO UPDATE SET author_id = EXCLUDED.author_id
+`
+
+type FollowParams struct {
+	Viewer int64 `json:"viewer"`
+	Author int64 `json:"author"`
+}
+
+func (q *Queries) Follow(ctx context.Context, arg FollowParams) (int64, error) {
+	result, err := q.db.Exec(ctx, follow, arg.Viewer, arg.Author)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const listAuthors = `-- name: ListAuthors :many
+SELECT a.id, a.display_name AS name, a.bio, a.avatar,
+    EXISTS (SELECT FROM follows f WHERE f.author_id = a.id AND f.account_id = $1) AS following,
+    (SELECT count(*) FROM circles c WHERE c.owner_id = a.id AND c.kind = 'public') AS publications
+FROM accounts a
+WHERE EXISTS (SELECT FROM circles c WHERE c.owner_id = a.id AND c.kind = 'public')
+   OR EXISTS (SELECT FROM follows f WHERE f.author_id = a.id AND f.account_id = $1)
+ORDER BY a.display_name, a.id
+`
+
+type ListAuthorsRow struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	Bio          string `json:"bio"`
+	Avatar       string `json:"avatar"`
+	Following    bool   `json:"following"`
+	Publications int64  `json:"publications"`
+}
+
+func (q *Queries) ListAuthors(ctx context.Context, viewer int64) ([]ListAuthorsRow, error) {
+	rows, err := q.db.Query(ctx, listAuthors, viewer)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAuthorsRow{}
+	for rows.Next() {
+		var i ListAuthorsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Bio,
+			&i.Avatar,
+			&i.Following,
+			&i.Publications,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const publicAuthor = `-- name: PublicAuthor :one
+SELECT a.id, a.display_name AS name, a.bio, a.avatar FROM accounts a
+WHERE a.id = $1 AND EXISTS (SELECT FROM circles c WHERE c.owner_id = a.id AND c.kind = 'public')
+`
+
+type PublicAuthorRow struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Bio    string `json:"bio"`
+	Avatar string `json:"avatar"`
+}
+
+func (q *Queries) PublicAuthor(ctx context.Context, id int64) (PublicAuthorRow, error) {
+	row := q.db.QueryRow(ctx, publicAuthor, id)
+	var i PublicAuthorRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Bio,
+		&i.Avatar,
+	)
+	return i, err
+}
+
+const publicCollections = `-- name: PublicCollections :many
+SELECT id, name FROM circles WHERE owner_id = $1::bigint AND kind = 'public'
+ORDER BY published_at DESC, id DESC
+`
+
+type PublicCollectionsRow struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+func (q *Queries) PublicCollections(ctx context.Context, author int64) ([]PublicCollectionsRow, error) {
+	rows, err := q.db.Query(ctx, publicCollections, author)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []PublicCollectionsRow{}
+	for rows.Next() {
+		var i PublicCollectionsRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const unfollow = `-- name: Unfollow :exec
+DELETE FROM follows WHERE account_id = $1 AND author_id = $2
+`
+
+type UnfollowParams struct {
+	AccountID int64 `json:"accountId"`
+	AuthorID  int64 `json:"authorId"`
+}
+
+func (q *Queries) Unfollow(ctx context.Context, arg UnfollowParams) error {
+	_, err := q.db.Exec(ctx, unfollow, arg.AccountID, arg.AuthorID)
+	return err
+}
+
+const updateProfile = `-- name: UpdateProfile :exec
+UPDATE accounts SET display_name = $1, bio = $2, avatar = $3 WHERE id = $4
+`
+
+type UpdateProfileParams struct {
+	DisplayName string `json:"displayName"`
+	Bio         string `json:"bio"`
+	Avatar      string `json:"avatar"`
+	ID          int64  `json:"id"`
+}
+
+func (q *Queries) UpdateProfile(ctx context.Context, arg UpdateProfileParams) error {
+	_, err := q.db.Exec(ctx, updateProfile,
+		arg.DisplayName,
+		arg.Bio,
+		arg.Avatar,
+		arg.ID,
+	)
+	return err
 }

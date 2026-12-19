@@ -28,8 +28,9 @@ func (c coordinates) valid() bool {
 }
 
 type suggestion struct {
-	Name    string `json:"name"`
-	Address string `json:"address"`
+	BranchID string `json:"branchId"`
+	Name     string `json:"name"`
+	Address  string `json:"address"`
 	coordinates
 }
 
@@ -91,11 +92,11 @@ func parseSuggestions(r io.Reader) ([]suggestion, error) {
 		Meta   struct{ Code int }
 		Result struct {
 			Items []struct {
-				Name, Type  string
-				NameEx      struct{ Primary string } `json:"name_ex"`
-				FullAddress string                   `json:"full_address_name"`
-				Address     string                   `json:"address_name"`
-				Point       struct{ Lat, Lon *float64 }
+				ID, Name, Type string
+				NameEx         struct{ Primary string } `json:"name_ex"`
+				FullAddress    string                   `json:"full_address_name"`
+				Address        string                   `json:"address_name"`
+				Point          struct{ Lat, Lon *float64 }
 			}
 		}
 	}
@@ -123,7 +124,7 @@ func parseSuggestions(r io.Reader) ([]suggestion, error) {
 			address = strings.TrimSpace(item.Address)
 		}
 		if validPlaceText(name, 60) && validPlaceText(address, 80) {
-			items = append(items, suggestion{Name: name, Address: address, coordinates: point})
+			items = append(items, suggestion{BranchID: item.ID, Name: name, Address: address, coordinates: point})
 		}
 	}
 	return items, nil

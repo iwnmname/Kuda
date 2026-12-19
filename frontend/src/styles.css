@@ -369,8 +369,6 @@ button:disabled { opacity: .6; cursor: wait; }
 .workspace small { color: var(--muted); }
 #notice { color: #943726; }
 #notice:empty { display: none; }
-#circle-links { list-style: none; padding: 0; }
-#circle-links a { display: block; padding: 14px 0; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
 .hero-actions { flex-wrap: wrap; }
 #circle-title { overflow-wrap: anywhere; }
   

@@ -1,56 +1,108 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { api, APIError, errorMessage, type Circle, type Place, type PlaceDraft, type MapConfig } from './api';
+import { useEffect, useEffectEvent, useRef, useState, type FormEvent } from 'react';
+import { api, APIError, errorMessage, type Account, type Author, type Circle, type Library, type MapConfig,
+  type Place, type PlaceDraft, type Publication } from './api';
 import { HeroArt } from './graphics';
 import { PlaceSearch } from './place-search';
-import { PlacesMap, defaultCenter } from './places-map';
+import { defaultCenter } from './places-map';
+import { Manage } from './manage';
+import { Browse } from './browse';
+import { Avatar, Follow } from './people';
 
-const plurals = new Intl.PluralRules('ru');
-const emptyDraft = { name: '', address: '', comment: '', latitude: null, longitude: null };
+const emptyDraft = { name: '', address: '', comment: '', branchId: '', category: 'Другое', latitude: null, longitude: null };
+const titles = {
+  saved: ['Хочу сходить', 'Нажмите «♡ Хочу сходить» под советом друга или автора.'],
+  feed: ['Лента', 'Подпишитесь на автора, чтобы увидеть его рекомендации.'],
+  mine: ['Мои рекомендации', 'Здесь появятся места, которые вы добавите в круги и подборки.'],
+  map: ['Все места', 'Добавьте место в свой круг или подпишитесь на автора.'],
+};
 
-export function CirclePage({ circle }: { circle: Circle }) {
+type Props = { circle?: Circle; library?: Library; authorID?: number; user?: Account };
+
+export function CirclePage({ circle, library, authorID, user }: Props) {
   const [places, setPlaces] = useState<Place[]>();
+  const [publication, setPublication] = useState<Publication>();
+  const [author, setAuthor] = useState<Author>();
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState('');
-  const [active, setActive] = useState<Place>();
+  const [selection, setSelection] = useState<number>();
   const [config, setConfig] = useState<MapConfig>();
   const center = useRef(defaultCenter);
   const [saved, setSaved] = useState(false);
   const [sharing, setSharing] = useState(false);
-  const [copyStatus, setCopyStatus] = useState('');
   const [draft, setDraft] = useState<PlaceDraft>(emptyDraft);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
-  const inviteField = useRef<HTMLInputElement>(null);
   const lastRequest = useRef<{ payload: string; key: string } | null>(null);
-  const inviteURL = location.origin + circle.invitePath;
+  const group = circle?.kind === 'circle';
+  const title = circle?.name || (library && titles[library][0]) || publication?.author.name;
 
-  async function loadPlaces() {
-    setLoading(true);
-    setSaved(false);
-    setListError('');
+  const revision = useRef(0);
+  async function loadPlaces(quiet = false) {
+    const current = ++revision.current;
+    if (!quiet) {
+      setLoading(true);
+      setSaved(false);
+      setListError('');
+    }
     try {
-      setPlaces(await api.places(circle.id));
+      if (circle) {
+        const next = await api.places(circle.id);
+        if (current !== revision.current) return;
+        // Keeping the same array also preserves the current map position.
+        setPlaces(previous => quiet && JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+        setListError('');
+      }
+      else if (library) setPlaces(await api.library(library));
+      else if (authorID) {
+        const page = await api.author(authorID);
+        setPublication(page);
+        setPlaces(page.places);
+      }
     } catch (failure) {
-      if (places && failure instanceof APIError && (failure.status === 401 || failure.status === 404)) {
-        location.reload();
-        return;
+      if (current !== revision.current) return;
+      if (failure instanceof APIError && [401,404].includes(failure.status)) {
+        setPublication(undefined);
+        setPlaces(undefined);
+        setSharing(false);
+        if (failure.status === 401 || circle) location.replace('/');
       }
       setListError(errorMessage(failure));
     } finally {
-      setLoading(false);
+      if (!quiet && current === revision.current) setLoading(false);
     }
   }
 
   useEffect(() => {
-    document.title = circle.name + ' · Kuda';
     void loadPlaces();
-    api.mapConfig().then(setConfig).catch(() => setConfig({ mapKey: '', search: false }));
-  }, [circle.id, circle.name]);
+    if (user) {
+      api.mapConfig().then(setConfig).catch(() => setConfig({ mapKey: '', search: false }));
+      if (authorID && user.id !== authorID) {
+        api.authors().then(list => setAuthor(list.find(a => a.id === authorID))).catch(e => setListError(errorMessage(e)));
+      }
+    }
+  }, [circle, library, authorID, user]);
+
+  const refreshCircle = useEffectEvent(() => {
+    if (!document.hidden && !loading && !submitting && !dialog.current?.open) void loadPlaces(true);
+  });
+
+  useEffect(() => {
+    if (!group) return;
+    const timer = window.setInterval(refreshCircle, 8000);
+    document.addEventListener('visibilitychange', refreshCircle);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshCircle);
+      revision.current++;
+    };
+  }, [group]);
+
+  useEffect(() => { if (title) document.title = title + ' · Kuda'; }, [title]);
 
   async function savePlace(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting) return;
+    if (!circle || submitting) return;
     const input = {
       ...draft,
       name: draft.name.trim(),
@@ -72,8 +124,10 @@ export function CirclePage({ circle }: { circle: Circle }) {
         lastRequest.current = { payload, key: crypto.randomUUID() };
       }
       const place = await api.createPlace(circle.id, input, lastRequest.current.key);
+      revision.current++;
+      setLoading(false);
       setPlaces(current => [place, ...(current || []).filter(item => item.id !== place.id)]);
-      setActive(place);
+      setSelection(place.id);
       setDraft(emptyDraft);
       lastRequest.current = null;
       dialog.current?.close();
@@ -85,29 +139,18 @@ export function CirclePage({ circle }: { circle: Circle }) {
     }
   }
 
-  async function copyInvitation() {
-    try {
-      await navigator.clipboard.writeText(inviteURL);
-      setCopyStatus('Ссылка скопирована');
-    } catch {
-      inviteField.current?.select();
-      setCopyStatus('Скопируйте выделенную ссылку.');
-    }
-  }
-
-  const count = places?.length;
-  const plural = plurals.select(count ?? 0);
-  const unit = plural === 'one' ? 'место' : plural === 'few' ? 'места' : 'мест';
   return <>
-    <section className="hero" aria-labelledby="circle-title">
+    {circle && <section className="hero" aria-labelledby="circle-title">
       <div>
-        <p className="eyebrow">Общий круг рекомендаций</p>
+        <p className="eyebrow">{group ? 'Общий круг' : circle.kind === 'public' ? 'Открытая подборка' : 'Только я'}</p>
         <h1 id="circle-title">{circle.name}</h1>
-        <p className="hero-copy">Сохраняйте любимые находки и выбирайте, куда отправиться вместе.</p>
+        {circle.kind === 'public' && <a className="hero-copy" href={'/?author=' + user?.id}>Открыть страницу автора ↗</a>}
       </div>
       <div className="hero-actions">
         <button className="primary-button" disabled={!places || loading} onClick={() => dialog.current?.showModal()}>Добавить место</button>
-        <button className="secondary-button" aria-expanded={sharing} onClick={() => setSharing(!sharing)}>Пригласить друзей</button>
+        <button className="secondary-button" disabled={!places} aria-expanded={sharing} onClick={() => setSharing(!sharing)}>
+          {group ? (circle.invitePath ? 'Участники и приглашения' : 'Участники') : 'Настройки подборки'}
+        </button>
       </div>
       <div className="hero-art" aria-hidden="true">
         <HeroArt />
@@ -115,59 +158,38 @@ export function CirclePage({ circle }: { circle: Circle }) {
           <span>Советует {places[0].author}</span><strong>{places[0].name}</strong><small>{places[0].address}</small>
         </div>}
       </div>
-    </section>
-    {sharing && <section className="workspace">
-      <label className="field"><span>Ссылка для приглашения</span><input id="invite-link" ref={inviteField} value={inviteURL} readOnly onFocus={event => event.currentTarget.select()} /></label>
-      <button className="secondary-button" onClick={copyInvitation}>Скопировать ссылку</button>
-      {copyStatus && <p role="status">{copyStatus}</p>}
-      <p>Получатель ссылки сможет вступить в круг после входа.</p>
     </section>}
-    <div className="summary">
-      {count !== undefined && <span className="summary-item"><strong id="place-count">{count}</strong> {unit}</span>}
-      {saved && <span role="status">Место сохранено в круге</span>}
-    </div>
-    <div className="content">
-      <section className="panel recommendations" aria-labelledby="places-title">
-        <div className="panel-heading">
-          <h2 id="places-title">Рекомендации круга</h2>
-          <button className="secondary-button" disabled={loading || submitting} onClick={loadPlaces}>
-            {listError ? 'Повторить загрузку' : 'Обновить'}
-          </button>
-        </div>
-        {loading && <p id="list-status" role="status">Загружаем места…</p>}
-        {listError && <p className="notice" role="alert">{places && 'Не удалось обновить список. '}{listError}</p>}
-        {!loading && !listError && places?.length === 0 && <p id="list-status">Здесь пока нет мест. Добавьте первую рекомендацию.</p>}
-        <div className="place-list">
-          {places?.map((place, index) => <article id={`place-${place.id}`} className={`place-card${active?.id === place.id ? ' is-active' : ''}`} key={place.id}>
-            <span className="place-number">{String(index + 1).padStart(2, '0')}</span>
-            <div>
-              <h3>{place.name}</h3>
-              <span className="place-category">{place.category}</span>
-              <p className="place-address">{place.address}</p>
-              <p className="place-comment">«{place.comment}»</p>
-              <div className="place-author"><span className="author-dot" aria-hidden="true">{Array.from(place.author)[0]?.toUpperCase()}</span>Советует {place.author}</div>
-            </div>
-            {config?.mapKey && place.latitude !== null && <a className="map-link" aria-label={`Показать ${place.name} на карте`}
-              href="#map-section" onClick={() => setActive({ ...place })}>
-              <svg viewBox="0 0 18 18" fill="none" aria-hidden="true"><path d="M9 15.5s5.5-4 5.5-8.7a5.5 5.5 0 1 0-11 0C3.5 11.5 9 15.5 9 15.5Z" stroke="currentColor"/><circle cx="9" cy="6.8" r="1.8" stroke="currentColor"/></svg>
-            </a>}
-          </article>)}
-        </div>
-      </section>
-      <section className="panel map-panel" id="map-section" aria-labelledby="map-title">
-        <div className="panel-heading map-heading"><h2 id="map-title">Места на карте</h2></div>
-        {config?.mapKey && places
-          ? <PlacesMap mapKey={config.mapKey} places={places} active={active} onSelect={setActive} center={center} />
-          : <div className="map-footer">{config && !config.mapKey ? 'Карта 2ГИС не подключена.' : 'Ждём данные для карты…'}</div>}
-      </section>
-    </div>
+    {circle && sharing && <Manage circle={circle} />}
+    {library && <div className="page-title"><div><p className="eyebrow">Мои места</p><h1>{title}</h1></div>
+      {library === 'feed' && <a className="chip" href="/?tab=authors">Найти авторов ↗</a>}
+    </div>}
+    {publication && <section className="page-title">
+      <div><div className="row"><Avatar {...publication.author} /><h1>{title}</h1></div>
+        <p>{publication.author.bio}</p>
+        <small>{publication.collections.map(c => c.name).join(' · ')}</small>
+        {!user && <p><a href="/">Войдите</a>, чтобы открыть карту и сохранить места.</p>}
+      </div>
+      {author && <Follow author={author} />}
+    </section>}
+    {saved && <p role="status">Место сохранено</p>}
+    {loading && <p role="status">Загружаем места…</p>}
+    {listError && <p className="notice" role="alert">{listError} <button className="action" disabled={loading} onClick={() => loadPlaces()}>Повторить загрузку</button></p>}
+    {config && !config.mapKey && <p>Карта 2ГИС не подключена. Места доступны в списке.</p>}
+    {library && places?.length === 0 && <p>{titles[library][1]}</p>}
+    {places && <Browse key={selection} places={places} user={user} mapKey={config?.mapKey} center={center}
+      contextual={!circle} onRefresh={() => loadPlaces()} loading={loading} selection={selection} />}
     <dialog ref={dialog} id="place-dialog" aria-labelledby="dialog-title" onCancel={event => { if (submitting) event.preventDefault(); }}>
-      <div className="dialog-head"><h2 id="dialog-title">Новое место в круге</h2><button className="close-button" disabled={submitting} aria-label="Закрыть форму" onClick={() => dialog.current?.close()}>×</button></div>
+      <div className="dialog-head"><h2 id="dialog-title">Новое место</h2><button className="close-button" disabled={submitting} aria-label="Закрыть форму" onClick={() => dialog.current?.close()}>×</button></div>
       <form className="place-form" onSubmit={savePlace}>
         <PlaceSearch enabled={!!config?.search} draft={draft} onChange={setDraft} center={center} submitting={submitting} />
+        <label className="field"><span>Категория</span>
+          <select value={draft.category} disabled={submitting} onChange={e => setDraft({ ...draft, category: e.target.value })}>
+            {['Кофейня','Ресторан','Бар','Пекарня','Музей','Парк','Книжный магазин','Другое'].map(c => <option key={c}>{c}</option>)}
+          </select>
+        </label>
         <label className="field"><span>Почему советуете</span><textarea value={draft.comment} onChange={event => setDraft({ ...draft, comment: event.target.value })} maxLength={220} readOnly={submitting} required /></label>
         {formError && <p className="notice" role="alert">{formError}</p>}
-        <div className="form-actions"><button type="button" className="secondary-button" disabled={submitting} onClick={() => dialog.current?.close()}>Отмена</button><button className="primary-button" disabled={submitting}>{submitting ? 'Сохраняем…' : 'Добавить в круг'}</button></div>
+        <div className="form-actions"><button type="button" className="secondary-button" disabled={submitting} onClick={() => dialog.current?.close()}>Отмена</button><button className="primary-button" disabled={submitting}>{submitting ? 'Сохраняем…' : 'Добавить место'}</button></div>
       </form>
     </dialog>
   </>;

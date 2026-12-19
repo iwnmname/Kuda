@@ -85,8 +85,8 @@ case ${1:-} in
         dc exec -T db pg_restore -U postgres -d "$name" --single-transaction --no-owner --role=kuda < "$2"
         echo "Restored into separate database: $name"
         exit ;;
-    local|release|rollback) ;;
-    *) fail "Usage: deploy/kuda init|local|release SHA|rollback|check|status|backup|restore FILE|stop" ;;
+    local|release|preloaded|rollback) ;;
+    *) fail "Usage: deploy/kuda init|local|release SHA|preloaded SHA|rollback|check|status|backup|restore FILE|stop" ;;
 esac
 
 mkdir .kuda/deploy.lock 2>/dev/null || fail "Another deployment is in progress"
@@ -98,11 +98,17 @@ case $1 in
         KUDA_TAG="local-$(date -u +%Y%m%d%H%M%S)-$$"
         docker build -t "$KUDA_IMAGES/backend:$KUDA_TAG" .
         docker build -t "$KUDA_IMAGES/frontend:$KUDA_TAG" frontend ;;
-    release)
+    release|preloaded)
         [[ ${2:-} =~ ^[0-9a-f]{40}$ ]] || fail "Expected a full Git commit SHA"
         KUDA_TAG=$2
-        docker pull "$KUDA_IMAGES/backend:$KUDA_TAG"
-        docker pull "$KUDA_IMAGES/frontend:$KUDA_TAG" ;;
+        for service in backend frontend; do
+            image="$KUDA_IMAGES/$service:$KUDA_TAG"
+            if [[ $1 == release ]]; then
+                docker pull "$image"
+            else
+                docker image inspect "$image" >/dev/null
+            fi
+        done ;;
     rollback)
         [[ -f .kuda/previous ]] || fail "No previous release"
         KUDA_TAG=$(cat .kuda/previous) ;;

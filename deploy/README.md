@@ -81,6 +81,21 @@ KUDA_IMAGES=ghcr.io/iwnmname/kuda
 
 Укажите свой домен без схемы и порта. Caddy запросит сертификат автоматически. Для закрытых образов заранее выполните на сервере `docker login ghcr.io` от пользователя деплоя с доступом к пакетам на чтение.
 
+### Запуск с готовыми образами без реестра
+
+Для небольшой ВМ можно собрать образы на компьютере и передать их по SSH. Укажите адрес сервера в `HOST`. Пользователь должен иметь доступ к Docker. Выполняйте команды из чистого репозитория с той же версией файлов деплоя, что на сервере. Замените `kuda-local`, если указали другой префикс в `KUDA_IMAGES`.
+
+```sh
+SHA=$(git rev-parse HEAD)
+docker build --platform linux/amd64 -t kuda-local/backend:$SHA .
+docker build --platform linux/amd64 -t kuda-local/frontend:$SHA frontend
+docker save kuda-local/backend:$SHA kuda-local/frontend:$SHA | gzip | ssh "$HOST" 'docker load'
+ssh "$HOST" "cd ~/kuda && deploy/kuda preloaded $SHA && deploy/kuda check"
+```
+
+Команда `preloaded` проверяет наличие обоих образов. Затем она выполняет обычный сценарий релиза, включая копию существующей базы и проверку HTTPS. Compose хранит до трёх файлов журнала по 10 МБ на контейнер. Следите за свободным местом для базы, образов и резервных копий.
+
+
 ## GitHub Actions
 
 [Deploy](../.github/workflows/deploy.yml) работает только для `main`. Автоматический запуск выключен по умолчанию. После публикации workflow настройте окружение `production` с разрешением деплоя только из `main`. Настройка окружения в личном репозитории требует прав владельца.
