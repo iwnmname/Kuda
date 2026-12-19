@@ -46,7 +46,7 @@ func (a *api) authenticate(signup bool) http.HandlerFunc {
 		}
 		in.Login = strings.ToLower(strings.TrimSpace(in.Login))
 		in.Name = strings.TrimSpace(in.Name)
-		if !loginPattern.MatchString(in.Login) || len(in.Password) > 72 || len(in.Password) == 0 {
+		if !loginPattern.MatchString(in.Login) || in.Password == "" {
 			sendJSON(w, 400, "Проверьте логин и пароль.")
 			return
 		}
@@ -54,7 +54,7 @@ func (a *api) authenticate(signup bool) http.HandlerFunc {
 		var user db.CurrentAccountRow
 		if signup {
 			if in.Name == "" || strings.ContainsRune(in.Name, 0) || utf8.RuneCountInString(in.Name) > 60 || utf8.RuneCountInString(in.Password) < 8 {
-				sendJSON(w, 400, "Введите имя и пароль от 8 символов (до 72 байт).")
+				sendJSON(w, 400, "Введите имя и пароль от 8 символов.")
 				return
 			}
 			hash, err := auth.HashPassword(in.Password)
@@ -80,20 +80,9 @@ func (a *api) authenticate(signup bool) http.HandlerFunc {
 				databaseError(w, err)
 				return
 			}
-			valid, upgrade := auth.VerifyPassword(in.Password, stored.PasswordHash)
-			if !valid {
+			if errors.Is(err, pgx.ErrNoRows) || !auth.VerifyPassword(in.Password, stored.PasswordHash) {
 				sendJSON(w, 401, "Неверный логин или пароль.")
 				return
-			}
-			if upgrade {
-				hash, err := auth.HashPassword(in.Password)
-				if err == nil {
-					err = a.queries.UpgradePassword(ctx, db.UpgradePasswordParams{ID: stored.ID, OldHash: stored.PasswordHash, NewHash: hash})
-				}
-				if err != nil {
-					databaseError(w, err)
-					return
-				}
 			}
 			user = db.CurrentAccountRow{ID: stored.ID, Name: stored.Name}
 		}

@@ -9,7 +9,3 @@ SELECT id, display_name AS name, password_hash FROM accounts WHERE login = $1;
 
 -- name: CurrentAccount :one
 SELECT id, display_name AS name FROM accounts WHERE id = $1;
-
--- name: UpgradePassword :exec
-UPDATE accounts SET password_hash = sqlc.arg(new_hash)
-WHERE id = sqlc.arg(id) AND password_hash = sqlc.arg(old_hash);

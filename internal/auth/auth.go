@@ -2,14 +2,12 @@ package auth
 
 import (
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/alexedwards/argon2id"
 	"github.com/alexedwards/scs/pgxstore"
 	"github.com/alexedwards/scs/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/crypto/bcrypt"
 )
 
 func NewSessions(pool *pgxpool.Pool) (*scs.SessionManager, func()) {
@@ -32,11 +30,7 @@ func HashPassword(password string) (string, error) {
 	})
 }
 
-func VerifyPassword(password, hash string) (valid, upgrade bool) {
-	if strings.HasPrefix(hash, "$2") {
-		ok := len(password) <= 72 && bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
-		return ok, ok
-	}
+func VerifyPassword(password, hash string) bool {
 	ok, err := argon2id.ComparePasswordAndHash(password, hash)
-	return err == nil && ok, false
+	return err == nil && ok
 }

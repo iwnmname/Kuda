@@ -66,19 +66,3 @@ func (q *Queries) CurrentAccount(ctx context.Context, id int64) (CurrentAccountR
 	err := row.Scan(&i.ID, &i.Name)
 	return i, err
 }
-
-const upgradePassword = `-- name: UpgradePassword :exec
-UPDATE accounts SET password_hash = $1
-WHERE id = $2 AND password_hash = $3
-`
-
-type UpgradePasswordParams struct {
-	NewHash string `json:"newHash"`
-	ID      int64  `json:"id"`
-	OldHash string `json:"oldHash"`
-}
-
-func (q *Queries) UpgradePassword(ctx context.Context, arg UpgradePasswordParams) error {
-	_, err := q.db.Exec(ctx, upgradePassword, arg.NewHash, arg.ID, arg.OldHash)
-	return err
-}

@@ -3,12 +3,10 @@ package auth
 import (
 	"strings"
 	"testing"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 func TestPasswords(t *testing.T) {
-	const password = "тестовый пароль"
+	password := strings.Repeat("я", 40) + "1"
 	hash, err := HashPassword(password)
 	if err != nil {
 		t.Fatal(err)
@@ -16,25 +14,13 @@ func TestPasswords(t *testing.T) {
 	if !strings.HasPrefix(hash, "$argon2id$") {
 		t.Fatal("expected Argon2id")
 	}
-	legacy, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.MinCost)
-	if err != nil {
-		t.Fatal(err)
+	if !VerifyPassword(password, hash) {
+		t.Error("correct password rejected")
 	}
-	for _, tc := range []struct {
-		name, password, hash string
-		valid, upgrade       bool
-	}{
-		{"current", password, hash, true, false},
-		{"current mismatch", "wrong", hash, false, false},
-		{"legacy", password, string(legacy), true, true},
-		{"legacy mismatch", "wrong", string(legacy), false, false},
-		{"missing", password, "", false, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			valid, upgrade := VerifyPassword(tc.password, tc.hash)
-			if valid != tc.valid || upgrade != tc.upgrade {
-				t.Fatalf("valid=%v upgrade=%v", valid, upgrade)
-			}
-		})
+	if VerifyPassword(strings.Repeat("я", 40)+"2", hash) {
+		t.Error("accepted a password with a different suffix")
+	}
+	if VerifyPassword(password, "") {
+		t.Error("accepted a missing hash")
 	}
 }
